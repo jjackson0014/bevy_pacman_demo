@@ -8,7 +8,6 @@ use rand::prelude::*;
 use rand::rng;
 pub use std::cmp::Ordering;
 use std::collections::BinaryHeap;
-use std::collections::VecDeque;
 
 //// Constants ////
 // Window
@@ -77,7 +76,7 @@ impl Pacman {
             .find(|(_, map_node)| map_node.position == spawn_node_position)
         {
             let spawn_node_position = node.position;
-            println!("Pacman spawned on node: {:?}", spawn_node_position);
+            // println!("Pacman spawned on node: {:?}", spawn_node_position);
             commands.spawn((
                 Pacman::new(spawn_node_position, node_entity, None),
                 Sprite {
@@ -344,18 +343,18 @@ impl Ghost {
     }
 
     pub fn initialize_ghost_movement (
-        commands: Commands,
+        // commands: Commands,
         mut query: Query<(&mut Ghost, &mut Transform)>,
         node_query: Query<&MapNode>
     ) {
         for (mut ghost, mut transform) in query.iter_mut() {
             let valid_directions = ghost.valid_directions(&node_query);
-            println!("Valid Spawn Directions: {:?}", valid_directions);
+            // println!("Valid Spawn Directions: {:?}", valid_directions);
             if let Some(new_direction) = ghost.choose_random_direction(&valid_directions) {
                 // Update current node to indicate ghost arrived
                 // Update the last direction and target node for the ghost
                 ghost.set_direction_and_target(new_direction, &node_query, false);
-                println!("spawn direction: {:?} Target: {:?}",ghost.node_direction,ghost.target_node);
+                // println!("spawn direction: {:?} Target: {:?}",ghost.node_direction,ghost.target_node);
             }
         }
     }
@@ -561,6 +560,13 @@ impl Ghost {
 
 }
 
+// UI Marker Components
+#[derive(Component)]
+pub struct OnPauseScreen;
+
+#[derive(Component)]
+pub struct AlwaysOnUI;
+
 /// Resources ////
 
 // MazeCell - Cell Types for the maze
@@ -650,7 +656,7 @@ impl NodeGroup {
                 
                 let node_entity = commands.spawn(MapNode::new(x_position, y_position)).id();
                 self.node_list.insert((x, y), node_entity);
-                println!("Node ({x_position},{y_position}): {:?})", node_entity);
+                // println!("Node ({x_position},{y_position}): {:?})", node_entity);
             }
 
             if matches!(cell, MazeCell::GhostHomeGate | MazeCell::GhostHomeNode) {
@@ -800,6 +806,12 @@ impl GhostGroup {
                 }
                 
     }
+}
+
+// UI Resources
+#[derive(Resource)]
+pub struct PauseMenuText {
+    pub tile_size: f32,
 }
 
 /// Systems ////
@@ -983,8 +995,11 @@ pub fn pacman_input_system(
     keyboard_input: Res<ButtonInput<KeyCode>>,
     mut pacman_query: Query<&mut Pacman>,
     node_query: Query<&MapNode>,
+    current_menu_state: Res<State<GameState>>,
+    mut next_menu_state: ResMut<NextState<GameState>>,
 ) {
     for mut pacman in pacman_query.iter_mut() {
+
         let new_direction = if keyboard_input.pressed(KeyCode::ArrowUp) {
             Some(PacManDirection::Up)
         } else if keyboard_input.pressed(KeyCode::ArrowDown) {
@@ -1197,7 +1212,7 @@ pub fn render_ghosts(
 ) {
     for (entity, ghost) in query.iter() {
 
-        println!("Ghost Color {:?}", ghost.color);
+        // println!("Ghost Color {:?}", ghost.color);
 
         commands.entity(entity).insert((
             Sprite {
@@ -1277,8 +1292,8 @@ pub fn ghost_movement_system(
                     if node.is_portal {
                                     
                         println!("Arrived at Portal");
-                        let grid_x = ((node.position.x + X_OFFSET) / TILE_SIZE) as usize;
-                        let grid_y = ((node.position.y - Y_OFFSET) / TILE_SIZE) as usize;
+                        // let grid_x = ((node.position.x + X_OFFSET) / TILE_SIZE) as usize;
+                        // let grid_y = ((node.position.y - Y_OFFSET) / TILE_SIZE) as usize;
 
                         // println!("Current Node: {:?}", ghost.node_position);
                         
@@ -1581,7 +1596,7 @@ pub fn ghost_collision_system(
                 // If the Ghost is in Frieght Mode - Give points and set spawn
                 if ghost.mode == GhostMode::Freight {
                     // Update score based on pellet type
-                    score.0 += 200; // [TODO]
+                    score.0 += 200; // [TODO] UI
                     println!("Ghost eaten! New score: {}", score.0);
 
                     // Change Ghost to Spawn mode
@@ -1595,6 +1610,124 @@ pub fn ghost_collision_system(
                 }
             }
         }
+    }
+}
+
+// Define the game states for the application
+#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GameState {
+    #[default]
+    NewGame,
+    InGame,
+    Pause,
+    Death
+}
+
+pub fn setup_pause_menu_instructions (
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    current_menu_state: Res<State<GameState>>,
+) {
+    let text_font = TextFont {
+        font: asset_server.load("fonts/PressStart2P-Regular.ttf"),
+        font_size: 12.0,
+        ..default()
+    };
+
+    // let button_icon: Handle<Image> = asset_server.load("sprites/button-icon.png");
+
+    let ui_root_entity = commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                position_type: PositionType::Relative,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            OnPauseScreen,
+        ))
+        .id();
+    
+    let center_text_string = match current_menu_state.get() {
+        GameState::NewGame => "Press Space to Start a New Game",
+        GameState::Pause => "Press Space to Resume Game",
+        _ => "Issue Choosing Text",
+    };
+
+    println!("Text: {:?}",center_text_string);
+
+    let center_text_entity = commands
+        .spawn((
+            Node {
+                // margin: UiRect::all(Val::Px(2.0)),
+                height: Val::Percent(20.0),
+                width: Val::Percent(80.0),
+                border: UiRect::all(Val::Px(10.)),
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            BackgroundColor(BLACK.into()),
+            BorderColor(WHITE.into()),
+            OnPauseScreen,
+        ))
+        .id();
+
+    let pause_text = commands
+        .spawn((
+            Text::new(center_text_string),
+            text_font.clone(),
+            TextLayout::new_with_justify(JustifyText::Center),
+        ))
+        .id();
+
+    // Add UI Text to Root
+    commands
+        .entity(ui_root_entity)
+        .add_child(center_text_entity);
+
+    commands
+        .entity(center_text_entity)
+        .add_child(pause_text);
+}
+
+pub fn pause_input_system(
+    keyboard_input: Res<ButtonInput<KeyCode>>,
+    current_menu_state: Res<State<GameState>>,
+    mut next_menu_state: ResMut<NextState<GameState>>,
+) {
+    // Handle Pause
+    if keyboard_input.just_pressed(KeyCode::Space) {
+        match current_menu_state.get() {
+            GameState::NewGame => {
+                next_menu_state.set(GameState::InGame);
+                println!("Starting a New Game");
+            }
+            GameState::Pause => {
+                next_menu_state.set(GameState::InGame);
+                println!("Resuming Game");
+            }
+            GameState::InGame => {
+                next_menu_state.set(GameState::Pause);
+                println!("Pausing Game");
+            }
+            _ => {
+                println!("No Game State Found: {:?}",current_menu_state.get());
+            }
+        }
+    }
+}
+
+// Generic system that takes a component as a parameter, and will despawn all entities with that component
+pub fn despawn_menus<T: Component>(
+    to_despawn: Query<Entity, With<T>>, 
+    mut commands: Commands,
+) {
+    for entity in &to_despawn {
+        commands.entity(entity).despawn();
     }
 }
 
@@ -1678,8 +1811,9 @@ pub fn main() {
         .insert_resource(Score::default())
         .insert_resource(GhostGroup::new())
         // States
+        .init_state::<GameState>()
         // Systems - Startup
-        .add_systems(Startup, (
+        .add_systems(OnEnter(GameState::NewGame), (
             camera_setup,
             // Setup the map
             load_maze,
@@ -1695,6 +1829,29 @@ pub fn main() {
             render_ghosts,
             Ghost::initialize_ghost_movement,
         ).chain())
+        // 
+        .add_systems( OnEnter(GameState::Pause), (
+            setup_pause_menu_instructions,
+        ))
+        .add_systems(Update, (
+            pause_input_system
+            ).run_if(in_state(GameState::Pause)
+        ))
+        .add_systems( OnExit(GameState::Pause), (
+            despawn_menus::<OnPauseScreen>,
+        ))
+        //
+        .add_systems( OnEnter(GameState::NewGame), (
+            setup_pause_menu_instructions,
+            pause_input_system,
+        ))
+        .add_systems(Update, (
+            pause_input_system
+            ).run_if(in_state(GameState::NewGame)
+        ))
+        .add_systems( OnExit(GameState::NewGame), (
+            despawn_menus::<OnPauseScreen>,
+        ))
         // Systems - Update
         .add_systems(Update, (
             pacman_input_system,
@@ -1704,6 +1861,8 @@ pub fn main() {
             ghost_mode_transition_system,
             ghost_movement_system,
             ghost_collision_system,
-        ))
+            pause_input_system,
+        ).run_if(in_state(GameState::InGame))
+        )
         .run();
 }
