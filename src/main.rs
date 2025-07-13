@@ -4,29 +4,34 @@ use std::collections::HashMap;
 use std::io;
 use std::fs::File;
 use std::io::BufRead;
+use rand::prelude::*;
+use rand::rng;
+pub use std::cmp::Ordering;
+use std::collections::BinaryHeap;
+use std::collections::VecDeque;
 
 //// Constants ////
 // Window
-pub const TILE_SIZE: f32 = 16.0;
-pub const SCREEN_WIDTH: f32 = 464.0;
-pub const SCREEN_HEIGHT: f32 = 512.0;
-pub const X_OFFSET: f32 = -SCREEN_WIDTH / 2.0 + TILE_SIZE;
-pub const Y_OFFSET: f32 = SCREEN_HEIGHT / 2.0 - TILE_SIZE;
-pub const LEFT_BOUND: f32 = (-SCREEN_WIDTH / 2.0) + 16.0;
-pub const TOP_BOUND: f32 = (SCREEN_HEIGHT / 2.0) - 16.0;
-pub const RIGHT_BOUND: f32 = (SCREEN_WIDTH / 2.0) - 16.0;
-pub const BOTTOM_BOUND: f32 = (-SCREEN_HEIGHT / 2.0) + 16.0;
+const TILE_SIZE: f32 = 16.0;
+const SCREEN_WIDTH: f32 = 464.0;
+const SCREEN_HEIGHT: f32 = 512.0;
+const X_OFFSET: f32 = -SCREEN_WIDTH / 2.0 + TILE_SIZE;
+const Y_OFFSET: f32 = SCREEN_HEIGHT / 2.0 - TILE_SIZE;
+const LEFT_BOUND: f32 = (-SCREEN_WIDTH / 2.0) + 16.0;
+const TOP_BOUND: f32 = (SCREEN_HEIGHT / 2.0) - 16.0;
+const RIGHT_BOUND: f32 = (SCREEN_WIDTH / 2.0) - 16.0;
+const BOTTOM_BOUND: f32 = (-SCREEN_HEIGHT / 2.0) + 16.0;
 
 // Colors
-pub const BLACK: Color = Color::srgb(0.0, 0.0, 0.0);
-pub const YELLOW: Color = Color::srgb(1.0, 1.0, 0.0);
-pub const WHITE: Color = Color::srgb(1.0, 1.0, 1.0);
-pub const RED: Color = Color::srgb(1.0, 0.0, 0.0);
-pub const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
-pub const PINK: Color = Color::srgb(1.0, 0.75,0.80);
-pub const GRAY: Color = Color::srgb(0.75, 0.75,0.75);
-pub const TEAL: Color = Color::srgb(100.0,255.0,255.0);
-pub const ORANGE: Color = Color::srgb(230.0,190.0,40.0);
+const BLACK: Color = Color::srgb(0.0, 0.0, 0.0);
+const YELLOW: Color = Color::srgb(1.0, 1.0, 0.0);
+const WHITE: Color = Color::srgb(1.0, 1.0, 1.0);
+const RED: Color = Color::srgb(1.0, 0.0, 0.0);
+const BLUE: Color = Color::srgb(0.0, 0.0, 1.0);
+const PINK: Color = Color::srgb(1.0, 0.75,0.80);
+const GRAY: Color = Color::srgb(0.75, 0.75,0.75);
+const TEAL: Color = Color::srgb(100.0,255.0,255.0);
+const ORANGE: Color = Color::srgb(230.0,190.0,40.0);
 
 
 //// Components ////
@@ -253,6 +258,309 @@ pub struct Ghost{
     pub color: Color,
 }
 
+// Implementation
+impl Ghost {
+    pub fn new(
+        spawn_node_position: Vec2,
+        node_position: Vec2,
+        current_node: Entity, 
+        mode: GhostMode,
+        start_mode_timer: f32,
+        scatter_target: Vec2,
+        name: String,
+        color: Color,
+    ) -> Self {
+        Ghost {
+            spawn_node_position,
+            node_position,
+            speed: 80.0 * (TILE_SIZE / 16.0), //100
+            node_direction: PacManDirection::Stop,
+            current_node,
+            target_node: None,
+            goal: Vec2::new(0.0, 0.0) ,
+            path: Vec::new(),
+            path_target: None,
+            mode: mode,
+            global_mode: mode,
+            mode_timer: Timer::from_seconds(start_mode_timer, TimerMode::Repeating), // Start with Scatter's timer
+            scatter_target,
+            name,
+            color,
+        }
+    }
+
+    // Handle Transitions between Ghost Modes
+    // Ghosts toggle between Chase for 20 seconds and Scatter to Home Nodes for 7 Seconds
+    // If interrupted by respawn or power pellet(freight) then return to chase/scatter timer
+    pub fn toggle_mode(&mut self) {
+
+        match self.mode {
+            GhostMode::Ambush => {
+                println!("Changing From Ambush to Scatter");
+                self.mode = GhostMode::Scatter;
+                self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
+            }
+            GhostMode::Scatter => {
+                println!("Changing From Scatter to Chase");
+                self.mode = GhostMode::Chase;
+                self.mode_timer = Timer::from_seconds(20.0, TimerMode::Repeating);
+            }
+            GhostMode::Chase => {
+                println!("Changing from Chase to Scatter");
+                self.mode = GhostMode::Scatter;
+                self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
+            }
+            GhostMode::Freight => {
+                println!("Changing from Freight to {:?}", self.global_mode);
+                self.mode = self.global_mode;
+                self.speed = 100.0;
+                self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
+            }
+            GhostMode::Spawn => {
+                println!("Changing from Spawn to {:?}", self.global_mode);
+                self.mode = self.global_mode;
+                self.speed = 100.0;
+                self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
+            }
+            _ => {
+                self.mode = self.mode;
+                self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
+            }
+        }
+    }
+
+    pub fn set_freight_mode(&mut self) {
+            self.mode_timer = Timer::from_seconds(7.0,TimerMode::Repeating);
+            self.global_mode = self.mode;
+            self.mode = GhostMode::Freight;
+            self.speed = 50.0; // Slow down during Freight
+    }
+
+    pub fn set_spawn_mode(&mut self) {
+        self.mode_timer = Timer::from_seconds(99.0,TimerMode::Repeating);
+        // self.global_mode = self.mode;
+        self.mode = GhostMode::Spawn;
+        self.speed = 150.0; // Speed up during Spawn
+    }
+
+    pub fn initialize_ghost_movement (
+        commands: Commands,
+        mut query: Query<(&mut Ghost, &mut Transform)>,
+        node_query: Query<&MapNode>
+    ) {
+        for (mut ghost, mut transform) in query.iter_mut() {
+            let valid_directions = ghost.valid_directions(&node_query);
+            println!("Valid Spawn Directions: {:?}", valid_directions);
+            if let Some(new_direction) = ghost.choose_random_direction(&valid_directions) {
+                // Update current node to indicate ghost arrived
+                // Update the last direction and target node for the ghost
+                ghost.set_direction_and_target(new_direction, &node_query, false);
+                println!("spawn direction: {:?} Target: {:?}",ghost.node_direction,ghost.target_node);
+            }
+        }
+    }
+
+     // Check if a given direction is valid (i.e., there's a neighbor in that direction)
+     pub fn valid_directions(&self, node_query: &Query<&MapNode>) -> Vec<PacManDirection> {
+        let mut valid_directions = Vec::new();
+        let directions = [
+            PacManDirection::Up,
+            PacManDirection::Down,
+            PacManDirection::Left,
+            PacManDirection::Right,
+        ];
+
+        let last_direction = self.node_direction;
+        // println!("Choosing Valid Direction");
+
+        if let Ok(node) = node_query.get(self.current_node) {
+            for &direction in directions.iter() {
+                // Check if there is a valid neighbor (i.e., `Some(entity)`) in this direction
+                if let Some(Some(_neighbor_entity)) = node.neighbors.get(&direction) {
+                    // Ensure that the direction is not the one we just came from
+                    if direction != last_direction.opposite() {
+                        valid_directions.push(direction);
+                    }
+                }
+            }
+        }
+        // println!("Valid Directions Available: {:?}",valid_directions);
+
+        if valid_directions.is_empty() {
+            //if let Some(last_dir) = last_direction {
+                valid_directions.push(last_direction);
+                // println!("No valid directions, using: {:?} ", last_direction);
+            //}
+        }
+
+        valid_directions
+    }
+
+    pub fn choose_random_direction(&self, valid_directions: &[PacManDirection]) -> Option<PacManDirection> {
+        // Check if the list of valid directions is empty
+        if valid_directions.is_empty() {
+            return None;
+        }
+    
+        // Use `thread_rng` to get a random number generator and choose a random element
+        let mut rng = rng();
+        valid_directions.choose(&mut rng).copied()
+    }
+
+    // Get the new target node in a specified direction, or return the current node if invalid
+    pub fn get_new_target(&self, direction: PacManDirection, node_query: &Query<&MapNode>) -> Entity {
+        if let Ok(node) = node_query.get(self.current_node) {
+            //if self.valid_direction(direction, node_query) {
+                if let Some(Some(target_node)) = node.neighbors.get(&direction) {
+                    return *target_node;
+                }
+            //}
+        }
+        self.current_node // Return current node if no valid target
+    }
+
+    /// Sets Ghost's direction and updates the target node to the next node in that direction.
+    pub fn set_direction_and_target(
+        &mut self, 
+        new_direction: PacManDirection, 
+        node_query: &Query<&MapNode>,
+        is_reverse: bool,
+    ) {
+        // Update Ghost's direction
+        self.node_direction = new_direction;
+
+        let origin_node = self.current_node;
+
+        // Reversing
+        if is_reverse {
+            if let Some(target) = self.target_node{
+                self.current_node = target;
+            }
+            self.target_node = Some(origin_node);
+        }
+        
+        let next_node = self.get_new_target(new_direction, node_query);
+        
+        // If a valid target node exists, set it as the target node
+        if next_node != self.current_node {
+            self.target_node = Some(next_node);
+        } else {
+            // If no valid target, stop Ghost
+            self.node_direction = PacManDirection::Stop;
+            self.target_node = None;
+        }
+    }
+
+    // Determine if Ghost is going to move past the target node
+    pub fn overshot_target(&self, transform: &Transform, node_query: &Query<&MapNode>) -> bool {
+        if let Some(target) = self.target_node {
+            if let Ok(target_node) = node_query.get(target) {
+                if let Ok(current_node) = node_query.get(self.current_node) {
+                    // Vector from current node to target node and from current node to Ghost
+                    let vec_to_target = target_node.position - current_node.position;
+                    let vec_to_ghost = Vec2::new(transform.translation.x, transform.translation.y) - current_node.position;
+                    
+                    // Compare distances squared to check if Ghost has reached or passed the target node
+                    vec_to_ghost.length_squared() >= vec_to_target.length_squared()
+                } else {
+                    false
+                }
+            } else {
+                false
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn get_ghost_target_node_as_grid_coords(
+        &mut self,
+        pacman_query: &Query<&Pacman>,
+        node_query: &Query<&MapNode>,
+        nodes: &NodeGroup,
+    ) -> Option<(usize, usize)> {
+    
+        // Change Target Based on Ghost Mode
+        match self.mode {
+            GhostMode::Scatter => {
+                // Move towards scatter target
+                // println!("Ghost in Scatter Mode: Moving Towards {:?}", self.scatter_target);
+                let grid_x = ((self.scatter_target.x - X_OFFSET) / TILE_SIZE) as usize;
+                let grid_y = ((self.scatter_target.y - Y_OFFSET) / -TILE_SIZE) as usize;
+                // println!("Converted: {:?},{:?}", grid_x, grid_y);
+                Some((grid_x, grid_y))
+            }
+            GhostMode::Chase => {
+                if let Ok(pacman) = pacman_query.single() {
+                    // [TODO] Set different ghost behavior
+                    if let Some(target_node_entity) = pacman.target_node {
+                        // Look up the grid position of Pac-Man's target node
+                        nodes.node_list
+                            .iter()
+                            .find_map(|(&grid_pos, &entity)| {
+                                if entity == target_node_entity {
+                                    Some(grid_pos)
+                                } else {
+                                    None
+                                }
+                            })
+                    } else {
+                        // println!("Pacman has no target (standing still). Pursuing pacmans node: {:?},{:?}",pacman.node_position.x,pacman.node_position.y);
+                        let grid_x = ((pacman.node_position.x - X_OFFSET) / TILE_SIZE) as usize;
+                        let grid_y = ((pacman.node_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
+                        // println!("Converted: {:?},{:?}", grid_x, grid_y);
+                        Some((grid_x, grid_y)) // Pac-Man has no target node
+                    }
+                } else {
+                    None // Pac-Man is not found in the query
+                }
+            }
+            GhostMode::Freight => {
+                let valid_directions = self.valid_directions(&node_query);
+                //println!("Valid Freight Directions: {:?}", valid_directions);
+
+                if let Some(new_direction) = self.choose_random_direction(&valid_directions) {
+                    // Update current node to indicate ghost arrived
+                    // Update the last direction and target node for the ghost
+                    self.set_direction_and_target(new_direction, &node_query, false);
+                    //println!("random direction: {:?} Target: {:?}",self.node_direction,self.target_node);
+                    
+                    // If a valid target node exists, return its grid coordinates
+                    if let Some(target_node_entity) = self.target_node {
+                        if let Ok(target_node) = node_query.get(target_node_entity) {
+                            let grid_x = ((target_node.position.x - X_OFFSET) / TILE_SIZE) as usize;
+                            let grid_y = ((target_node.position.y - Y_OFFSET) / -TILE_SIZE) as usize;
+                            //println!("Freight Mode Target Node Grid Coordinates: {:?},{:?}", grid_x, grid_y);
+                            return Some((grid_x, grid_y));
+                        }
+                    }
+
+                }
+                None
+            }
+            GhostMode::Spawn => {
+                // Move towards spawn target
+                let spawn_node_position = self.spawn_node_position;
+                // println!("Ghost in Spawn Mode: Moving Towards Spawn");
+                let grid_x = ((spawn_node_position.x - X_OFFSET) / TILE_SIZE) as usize;
+                let grid_y = ((spawn_node_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
+                // println!("Converted: {:?},{:?}", grid_x, grid_y);
+                Some((grid_x, grid_y))
+            }
+            GhostMode::Ambush => {
+                // Move towards spawn target
+                let spawn_node_position = self.spawn_node_position;
+                // println!("Ghost in Ambush Mode: Moving Towards Spawn");
+                let grid_x = ((spawn_node_position.x - X_OFFSET) / TILE_SIZE) as usize;
+                let grid_y = ((spawn_node_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
+                // println!("Converted: {:?},{:?}", grid_x, grid_y);
+                Some((grid_x, grid_y))
+            }
+        }
+    }
+
+}
+
 /// Resources ////
 
 // MazeCell - Cell Types for the maze
@@ -360,6 +668,139 @@ impl NodeGroup {
 
 #[derive(Default, Resource)]
 pub struct Score(pub u32);
+
+#[derive(Resource)]
+pub struct GhostGroup {
+    pub ghost_list: Vec<Entity>, // Maybe add in a mode here that gets updated?
+}
+
+impl GhostGroup {
+    pub fn new() -> Self {
+        GhostGroup {
+            ghost_list: Vec::new(),
+        }
+    }
+
+    pub fn setup_ghosts (
+        &mut self,
+        mut commands: Commands,
+        node_query: Query<(Entity, &MapNode)>,
+    ) {
+        
+        // Blinky
+        // Create new ghost
+        let spawn_node_position = Vec2::new(-32.0, 0.0);
+        let scatter_target_position = Vec2::new(-200.0,224.0);
+        let name = String::from("BLINKY");
+        let color = RED;
+    
+        if let Some((node_entity, node)) = node_query
+                .iter()
+                .find(|(_, map_node)| map_node.position == spawn_node_position)
+                {
+                    let blinky = Ghost::new(
+                        spawn_node_position,
+                        spawn_node_position, 
+                        node_entity,
+                        GhostMode::Scatter,
+                        7.0,
+                        scatter_target_position,
+                        name,
+                        color,
+                    );
+    
+                    // Add that ghost to the list
+                    let ghost_entity = commands.spawn(blinky).id();
+                    self.ghost_list.push(ghost_entity);
+                    
+                }
+        
+        // Pinky
+        // Create new ghost
+        let spawn_node_position = Vec2::new(32.0, 0.0);
+        let scatter_target_position = Vec2::new(200.0,224.0);
+        let name = String::from("PINKY");
+        let color = PINK;
+    
+        if let Some((node_entity, node)) = node_query
+                .iter()
+                .find(|(_, map_node)| map_node.position == spawn_node_position)
+                {
+                    let pinky = Ghost::new(
+                        spawn_node_position,
+                        spawn_node_position, 
+                        node_entity,
+                        GhostMode::Ambush,
+                        5.0,
+                        scatter_target_position,
+                        name,
+                        color,
+                    );
+    
+                    // Add that ghost to the list
+                    let ghost_entity = commands.spawn(pinky).id();
+                    self.ghost_list.push(ghost_entity);
+                    
+                }
+        
+        // Inky
+        // Create new ghost
+        let spawn_node_position = Vec2::new(-32.0, 32.0);
+        let scatter_target_position = Vec2::new(-200.0,-192.0);
+        let name = String::from("INKY");
+        let color = BLUE;
+    
+        if let Some((node_entity, node)) = node_query
+                .iter()
+                .find(|(_, map_node)| map_node.position == spawn_node_position)
+                {
+                    let inky = Ghost::new(
+                        spawn_node_position,
+                        spawn_node_position, 
+                        node_entity,
+                        GhostMode::Ambush,
+                        10.0,
+                        scatter_target_position,
+                        name,
+                        color,
+                    );
+    
+                    // Add that ghost to the list
+                    let ghost_entity = commands.spawn(inky).id();
+                    self.ghost_list.push(ghost_entity);
+                    
+                }
+        
+        // Clyde
+        // Create new ghost
+        let spawn_node_position = Vec2::new(32.0, 32.0);
+        let scatter_target_position = Vec2::new(200.0,-192.0);
+        let name = String::from("CLYDE");
+        let color = YELLOW;
+    
+        if let Some((node_entity, node)) = node_query
+                .iter()
+                .find(|(_, map_node)| map_node.position == spawn_node_position)
+                {
+                    let clyde = Ghost::new(
+                        spawn_node_position,
+                        spawn_node_position, 
+                        node_entity,
+                        GhostMode::Ambush,
+                        15.0,
+                        scatter_target_position,
+                        name,
+                        color,
+                    );
+    
+                    // Add that ghost to the list
+                    let ghost_entity = commands.spawn(clyde).id();
+                    self.ghost_list.push(ghost_entity);
+                    
+                }
+                
+    }
+}
 
 /// Systems ////
 
@@ -723,7 +1164,7 @@ pub fn pellet_collision_system(
     pacman_query: Query<&Transform, With<Pacman>>,
     mut pellet_query: Query<(Entity, &Transform, &Pellet)>,
     mut score: ResMut<Score>,
-    // mut ghost_query: Query<&mut Ghost>,
+    mut ghost_query: Query<&mut Ghost>,
 ) {
     if let Ok(pacman_transform) = pacman_query.single() {
         for (pellet_entity, pellet_transform, pellet) in pellet_query.iter_mut() {
@@ -740,11 +1181,418 @@ pub fn pellet_collision_system(
                 println!("Pellet collected! New score: {}", score.0);
 
                 // Start Freight Mode if the pellet was a power pellet
-                // if pellet.is_power {
-                //     for mut ghost in ghost_query.iter_mut() {
-                //         ghost.set_freight_mode();
-                //     }
-                // }
+                if pellet.is_power {
+                    for mut ghost in ghost_query.iter_mut() {
+                        ghost.set_freight_mode();
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn render_ghosts(
+    mut commands: Commands,
+    query: Query<(Entity, &Ghost)>,
+) {
+    for (entity, ghost) in query.iter() {
+
+        println!("Ghost Color {:?}", ghost.color);
+
+        commands.entity(entity).insert((
+            Sprite {
+                color: ghost.color,
+                custom_size: Some(Vec2::splat(TILE_SIZE * 0.8)), // Adjust size as needed
+                ..default()
+            },
+            Transform::from_translation(Vec3::new(ghost.node_position.x, ghost.node_position.y, 0.5)),
+        ));
+    }
+}
+
+pub fn establish_ghost_group(
+    commands: Commands,
+    mut ghost_group: ResMut<GhostGroup>,
+    node_query:  Query<(Entity, &MapNode)>,
+) {
+    ghost_group.setup_ghosts(commands, node_query);
+}
+
+pub fn get_node_positions(
+    node_query: &Query<&MapNode>,
+    nodes: &NodeGroup
+) -> HashMap<(usize, usize), Vec<(usize, usize)>> {
+    let mut node_positions = HashMap::new();
+
+    for (&grid_pos, &entity) in nodes.node_list.iter() {
+        if let Ok(node) = node_query.get(entity) {
+            // Collect neighbors as grid positions
+            let neighbors = node
+                .neighbors
+                .values()
+                .filter_map(|&maybe_entity| {
+                    if let Some(neighbor_entity) = maybe_entity {
+                        // Find the grid position of the neighbor
+                        nodes.node_list
+                            .iter()
+                            .find(|(_, e)| **e == neighbor_entity)
+                            .map(|(pos, _)| *pos)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+
+            node_positions.insert(grid_pos, neighbors);
+        }
+    }
+
+    node_positions
+}
+
+// Ghost Node Movement System
+// A* Search
+// Ghost Node Movement System
+pub fn ghost_movement_system(
+    time: Res<Time>,
+    mut query: Query<(&mut Ghost, &mut Transform)>,
+    node_query: Query<&MapNode>,
+    pacman_query: Query<&Pacman>,
+    nodes: Res<NodeGroup>,
+) {
+    for (mut ghost, mut transform) in query.iter_mut() {
+        
+        // println!("Target at beginning of loop {:?}",ghost.target_node);
+        
+        // We know that we start with an initial direction and target
+        if ghost.overshot_target(&transform, &node_query) {
+            // println!("Ghost overshot target");
+            if let Some(target_node) = ghost.target_node {
+                if let Ok(node) = node_query.get(target_node) {
+                    transform.translation = Vec3::new(node.position.x, node.position.y, transform.translation.z);
+                    ghost.current_node = target_node;
+                    ghost.node_position = node.position;
+
+                    // Check for portal disable [TODO]
+                    if node.is_portal {
+                                    
+                        println!("Arrived at Portal");
+                        let grid_x = ((node.position.x + X_OFFSET) / TILE_SIZE) as usize;
+                        let grid_y = ((node.position.y - Y_OFFSET) / TILE_SIZE) as usize;
+
+                        // println!("Current Node: {:?}", ghost.node_position);
+                        
+                        if let Some(opposite_position) = find_opposite_portal(&node) {
+
+                            println!("Ran exit finding function");
+                            
+                            let opp_grid_x = ((opposite_position.x - X_OFFSET) / TILE_SIZE) as usize;
+                            let opp_grid_y = ((opposite_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
+                            println!("Came up with Opposite Node x, y: {},{}",opp_grid_x,opp_grid_y);
+                            println!("Opposite Node Found: {:?}", nodes.node_list.get(&(opp_grid_x as usize, opp_grid_y as usize)));
+                            
+                            if let Some(&opposite_entity) = nodes.node_list.get(&(opp_grid_x as usize, opp_grid_y as usize)) {
+                                println!("Found opposite portal");
+                                // Transport Ghost to the opposite portal node
+                                if let Ok(opposite_node) = node_query.get(opposite_entity) {
+                                    transform.translation = Vec3::new(opposite_node.position.x, opposite_node.position.y, transform.translation.z);
+                                    ghost.current_node = opposite_entity; // Set to the opposite node's entity
+                                    ghost.node_position = opposite_node.position;
+                                }
+                            }
+                        }
+                    }
+                    
+                    // Arrived, find next direction
+                    // Check for PacMan's Target
+                    if let Some(target_position) = ghost.get_ghost_target_node_as_grid_coords(
+                        &pacman_query, 
+                        &node_query,
+                        &nodes,
+                    ) {
+                        // println!("Current Target after running function: {:?}", target_position);
+                        // println!("ghost path: {:?}", ghost.path);
+                        // println!("ghost path target: {:?}, new target position: {:?}", ghost.path_target, target_position);
+            
+                        // Recalculate path if needed
+                        if ghost.path.is_empty() || ghost.path_target != Some(target_position) {
+                            // println!("Finished Current Path. Recalculating path...");
+
+                            // Run a new A* Search []
+                            let node_positions = get_node_positions(&node_query, &nodes);
+                            update_ghost_path(&mut ghost, target_position, &node_positions);
+                            // println!("New Path: {:?}", ghost.path);
+
+                            // Find the direction of the first node in path  []
+                            // Set the direction and target using this new direction  []
+                            if let Some(next_node) = ghost.path.get(1) {
+                                // println!("Checking which direction to go");
+                                let direction = calculate_direction(ghost.node_position, next_node, TILE_SIZE);
+                                // println!("Ghost will go: {:?}", direction);
+                                ghost.set_direction_and_target(direction, &node_query, false);
+                            }
+
+                            if ghost.path.is_empty() {
+                                println!("No path found. Ghost will stop.");
+                                ghost.path_target = None;
+                                continue;
+                            }
+                        } else if ghost.path_target == Some(target_position) {
+                            // Ghost Reached Goal
+                            // println!("Ghost Reached Goal");
+                            // If the ghost reached its goal AND is in Spawn mode (i.e. it made it back)...
+                            // Flip the mode back to global mode
+                            if ghost.mode == GhostMode::Spawn {
+                                println!("Reached Spawn Node");
+                                ghost.toggle_mode();
+                            }
+                            continue;
+                        } else {
+                            // Do something if there is still a node left in path to pursue  []
+                            if let Some(next_node) = ghost.path.get(0) {
+                                // Find the direction of the next node  []
+                                // Set the direction and target using this new direction  []
+                                let direction = calculate_direction(ghost.node_position, next_node, TILE_SIZE);
+                                ghost.set_direction_and_target(direction, &node_query, false);
+
+                                // Remove the reached node
+                                ghost.path.remove(0);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            // Calculate incremental movement based on direction and speed
+            let movement_distance = ghost.speed * time.delta_secs();
+
+            let delta_movement = match ghost.node_direction {
+                PacManDirection::Up => Vec2::new(0.0, movement_distance),
+                PacManDirection::Down => Vec2::new(0.0, -movement_distance),
+                PacManDirection::Left => Vec2::new(-movement_distance, 0.0),
+                PacManDirection::Right => Vec2::new(movement_distance, 0.0),
+                PacManDirection::Stop => Vec2::ZERO,
+            };
+
+            // Apply incremental movement based on `delta_movement`
+            let new_position = Vec2::new(transform.translation.x, transform.translation.y) + delta_movement;
+            // println!("did not overshoot - current pos: {:?}", new_position);
+            transform.translation = Vec3::new(new_position.x, new_position.y, transform.translation.z);
+            
+            }
+    }
+}
+
+/// Find the direction to move from current position to the next node
+pub fn calculate_direction(current_position: Vec2, next_node: &(usize, usize), tile_size: f32) -> PacManDirection {
+    let target_x = next_node.0 as f32 * tile_size + X_OFFSET;
+    let target_y = next_node.1 as f32 * -tile_size + Y_OFFSET;
+
+    if (target_x - current_position.x).abs() > (target_y - current_position.y).abs() {
+        if target_x > current_position.x {
+            PacManDirection::Right
+        } else {
+            PacManDirection::Left
+        }
+    } else {
+        if target_y > current_position.y {
+            PacManDirection::Up
+        } else {
+            PacManDirection::Down
+        }
+    }
+}
+
+
+// Pathfinding
+pub fn update_ghost_path(
+    ghost: &mut Ghost,
+    target_position: (usize, usize),
+    nodes: &HashMap<(usize, usize), Vec<(usize, usize)>>
+) {
+    /*
+    println!("About to run A*. Ghost Start {:?}, {:?}. Ghost Goal: {:?}",
+    ghost.node_position.x,
+    ghost.node_position.y,
+    target_position
+    );
+    */
+
+    let start_position = (
+        ((ghost.node_position.x - X_OFFSET) / TILE_SIZE) as usize,
+        ((ghost.node_position.y - Y_OFFSET) / -TILE_SIZE) as usize,
+    );
+
+    // println!("Converted Start Position: {:?}", start_position);
+
+    let (next_node, path) = astar_pathfinding(
+        (start_position.0 as usize, start_position.1 as usize),
+        target_position,
+        nodes,
+    );
+    // println!("A* Next Node: {:?}", next_node);
+
+    if let Some(path_node) = next_node {
+        // Set the ghost's next node to travel to
+        ghost.path_target = Some(path_node);
+
+        if let Some(full_path) = path {
+            // Set the ghost's full path to the goal
+            ghost.path = full_path;
+        }
+    } else {
+        // If there is no valid next node i.e. ghost has landed on pacman and pacman isnt moving...
+        println!("No Valid Next Node")
+        // ghost.path_target = None;
+
+    }
+
+    
+}
+
+pub fn update_all_ghost_paths(
+    mut ghost_query: Query<&mut Ghost>,
+    target_position: (usize, usize),
+    nodes: &HashMap<(usize, usize), Vec<(usize, usize)>>
+) {
+    for mut ghost in ghost_query.iter_mut() {
+        update_ghost_path(&mut ghost, target_position, nodes);
+    }
+}
+
+pub fn debug_nodes_graph(nodes: &HashMap<(usize, usize), Vec<(usize, usize)>>) {
+    for (pos, neighbors) in nodes {
+        println!("Node: {:?}, Neighbors: {:?}", pos, neighbors);
+    }
+}
+
+// Node representation for the open set in A*
+#[derive(Copy, Clone, Eq, PartialEq)]
+struct PathNode {
+    position: (usize, usize),
+    cost: u32,
+}
+
+// Implement `Ord` for PathNode so we can use it in a BinaryHeap
+impl Ord for PathNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.cost.cmp(&self.cost) // Reverse order for min-heap behavior
+    }
+}
+
+impl PartialOrd for PathNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+// Manhattan distance heuristic function for A*
+fn heuristic(start: (usize, usize), goal: (usize, usize)) -> u32 {
+    ((start.0 as i32 - goal.0 as i32).abs() + (start.1 as i32 - goal.1 as i32).abs()) as u32
+}
+
+// A* pathfinding function
+pub fn astar_pathfinding(
+    start: (usize, usize),
+    goal: (usize, usize),
+    nodes: &HashMap<(usize, usize), Vec<(usize, usize)>>
+    ) -> (Option<(usize, usize)>, Option<Vec<(usize, usize)>>) {
+        let mut open_set = BinaryHeap::new();
+        let mut came_from: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+        let mut g_score: HashMap<(usize, usize), u32> = HashMap::new();
+        let mut f_score: HashMap<(usize, usize), u32> = HashMap::new();
+
+        // println!("Running A* from {:?} to {:?}", start, goal);
+
+        if !nodes.contains_key(&start) {
+            // println!("Start node {:?} not found in nodes graph!", start);
+            return (None, None);
+        }
+        if !nodes.contains_key(&goal) {
+            // println!("Goal node {:?} not found in nodes graph!", goal);
+            return (None, None);
+        }
+
+        open_set.push(PathNode { position: start, cost: 0 });
+        g_score.insert(start, 0);
+        f_score.insert(start, heuristic(start, goal));
+
+        while let Some(PathNode { position, .. }) = open_set.pop() {
+            if position == goal {
+                let mut path = Vec::new();
+                let mut current = position;
+                while let Some(&parent) = came_from.get(&current) {
+                    path.push(current);
+                    current = parent;
+                }
+                path.push(start);
+                path.reverse();
+
+                let path_node = path.get(1).copied(); // First node after start, if available
+                return (path_node, Some(path));
+            }
+
+            if let Some(neighbors) = nodes.get(&position) {
+                for &neighbor in neighbors {
+                    let tentative_g_score = g_score.get(&position).unwrap_or(&u32::MAX) + 1;
+                    if tentative_g_score < *g_score.get(&neighbor).unwrap_or(&u32::MAX) {
+                        came_from.insert(neighbor, position);
+                        g_score.insert(neighbor, tentative_g_score);
+                        let f_score_neighbor = tentative_g_score + heuristic(neighbor, goal);
+                        f_score.insert(neighbor, f_score_neighbor);
+                        open_set.push(PathNode { position: neighbor, cost: f_score_neighbor });
+                    }
+                }
+            }
+        }
+
+        (None, None)
+}
+
+pub fn ghost_mode_transition_system(
+    time: Res<Time>,
+    mut query: Query<&mut Ghost>,
+) {
+    for mut ghost in query.iter_mut() {
+        ghost.mode_timer.tick(time.delta());
+        // println!("Mode: {:?} Timer: {:?}", ghost.mode, ghost.mode_timer);
+
+        if ghost.mode_timer.just_finished() {
+            ghost.toggle_mode();
+            // println!("New Mode: {:?} Timer: {:?}", ghost.mode, ghost.mode_timer);
+        }
+    }
+}
+
+pub fn ghost_collision_system(
+    mut commands: Commands,
+    pacman_query: Query<&Transform, With<Pacman>>,
+    mut ghost_query: Query<(Entity, &Transform, &mut Ghost)>,
+    mut score: ResMut<Score>,
+) {
+    if let Ok(pacman_transform) = pacman_query.get_single() {
+        for (ghost_entity, ghost_transform, mut ghost) in ghost_query.iter_mut() {
+            // Check if Pac-Man is at the same position as a ghost (simple collision detection)
+            let distance = pacman_transform
+                .translation
+                .distance(ghost_transform.translation);
+            if distance < 0.8 as f32 {
+                // println!("Pacman made contact with a ghost");
+                // If the Ghost is in Frieght Mode - Give points and set spawn
+                if ghost.mode == GhostMode::Freight {
+                    // Update score based on pellet type
+                    score.0 += 200; // [TODO]
+                    println!("Ghost eaten! New score: {}", score.0);
+
+                    // Change Ghost to Spawn mode
+                    ghost.set_spawn_mode();
+
+                } else if ghost.mode == GhostMode::Spawn {
+                    println!("Ghost in Spawn mode - ignoring collision");
+                } else {
+                    // If the Ghost is not in Freight Mode - Pacman dies
+                    // println!("Ghost in active mode - pacman dies");
+                }
             }
         }
     }
@@ -797,6 +1645,15 @@ pub fn find_opposite_portal(
     Some(opposite_position)
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum GhostMode {
+    Scatter,
+    Chase,
+    Freight,
+    Spawn,
+    Ambush,
+}
+
 
 //// Application ////
 pub fn main() {
@@ -817,9 +1674,9 @@ pub fn main() {
                 .set(ImagePlugin::default_nearest()),
         ))
         // Resources
-        // .insert_resource(Map::new())
         .insert_resource(NodeGroup::new())
         .insert_resource(Score::default())
+        .insert_resource(GhostGroup::new())
         // States
         // Systems - Startup
         .add_systems(Startup, (
@@ -833,6 +1690,10 @@ pub fn main() {
             // Spawn Sprites
             render_pellets,
             Pacman::spawn_pacman,
+            // Spawn Ghosts
+            establish_ghost_group,
+            render_ghosts,
+            Ghost::initialize_ghost_movement,
         ).chain())
         // Systems - Update
         .add_systems(Update, (
@@ -840,6 +1701,9 @@ pub fn main() {
             pacman_node_based_movement_system,
             pellet_collision_system,
             power_pellet_flash_system,
+            ghost_mode_transition_system,
+            ghost_movement_system,
+            ghost_collision_system,
         ))
         .run();
 }
