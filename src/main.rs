@@ -329,10 +329,12 @@ impl Ghost {
     }
 
     pub fn set_freight_mode(&mut self) {
-            self.mode_timer = Timer::from_seconds(7.0,TimerMode::Repeating);
-            self.global_mode = self.mode;
-            self.mode = GhostMode::Freight;
-            self.speed = 50.0; // Slow down during Freight
+            if self.mode != GhostMode::Ambush {
+                self.mode_timer = Timer::from_seconds(7.0,TimerMode::Repeating);
+                self.global_mode = self.mode;
+                self.mode = GhostMode::Freight;
+                self.speed = 50.0; // Slow down during Freight
+            }
     }
 
     pub fn set_spawn_mode(&mut self) {
@@ -566,6 +568,60 @@ pub struct OnPauseScreen;
 
 #[derive(Component)]
 pub struct AlwaysOnUI;
+
+// Fruit
+#[derive(Bundle)]
+pub struct FruitBundle {
+    pub pellet: Fruit,
+    pub sprite: Sprite,
+}
+
+#[derive(Component)]
+pub struct Fruit {
+    // pub level: i32,
+    pub color: Color,
+    pub fruit_radius: f32,
+    pub collide_radius: f32,
+    pub base_points: u32,
+    pub is_eaten: bool,
+    // pub mode: FruitMode,
+    // pub mode_time: Timer,
+    // pub speed: f32,
+    // pub spawn_node_position: Vec2,
+    // pub node_position: Vec2,
+    // pub node_direction: PacManDirection,  // Up Right Down Left for Node Movement
+    // pub current_node: Entity,
+    // pub target_node: Option<Entity>,
+    // pub goal: Vec2,
+    // pub path: Vec<(usize, usize)>,
+    // pub path_target: Option<(usize, usize)>,
+}
+
+impl Fruit {
+    pub fn new(
+        // level: i32,
+        color: Color,
+        base_points: u32,
+        // mode: FruitMode,
+        // mode_time: f32,
+        // spawn_node_position:Vec2,
+    ) -> Self {
+        Fruit { 
+            // level: level,
+            color: color,
+            fruit_radius: 8.0,
+            collide_radius: 16.0,
+            base_points: base_points,
+            is_eaten: false,
+            // mode: mode,
+            // mode_time: Timer::from_seconds(mode_time, TimerMode::Once),
+            // spawn_node_position: spawn_node_position,
+        }
+    }
+}
+
+#[derive(Component)]
+pub struct DespawnAfter(Timer);
 
 /// Resources ////
 
@@ -814,6 +870,20 @@ pub struct PauseMenuText {
     pub tile_size: f32,
 }
 
+#[derive(Default, Resource)]
+pub struct PacManLives (i32);
+
+#[derive(Default, Resource)]
+pub struct GameLevel (i32);
+
+#[derive(Default, Resource)]
+pub struct FruitSpawnTimer {
+    pub timer: Timer,
+}
+
+#[derive(Resource)]
+pub struct FruitSpawnLocation(pub Vec2);
+
 /// Systems ////
 
 // System to spawn a default camera
@@ -995,8 +1065,6 @@ pub fn pacman_input_system(
     keyboard_input: Res<ButtonInput<KeyCode>>,
     mut pacman_query: Query<&mut Pacman>,
     node_query: Query<&MapNode>,
-    current_menu_state: Res<State<GameState>>,
-    mut next_menu_state: ResMut<NextState<GameState>>,
 ) {
     for mut pacman in pacman_query.iter_mut() {
 
@@ -1585,7 +1653,7 @@ pub fn ghost_collision_system(
     mut ghost_query: Query<(Entity, &Transform, &mut Ghost)>,
     mut score: ResMut<Score>,
 ) {
-    if let Ok(pacman_transform) = pacman_query.get_single() {
+    if let Ok(pacman_transform) = pacman_query.single() {
         for (ghost_entity, ghost_transform, mut ghost) in ghost_query.iter_mut() {
             // Check if Pac-Man is at the same position as a ghost (simple collision detection)
             let distance = pacman_transform
@@ -1731,6 +1799,80 @@ pub fn despawn_menus<T: Component>(
     }
 }
 
+pub fn fruit_spawn_system(
+    time: Res<Time>,
+    mut timer: ResMut<FruitSpawnTimer>,
+    mut commands: Commands,
+    asset_server: Res<AssetServer>,
+    spawn_location: Res<FruitSpawnLocation>,
+) {
+    timer.timer.tick(time.delta());
+
+    if timer.timer.just_finished() {
+        println!("Spawning Fruit");
+        commands.spawn((
+            Sprite {
+                    color: TEAL,
+                    custom_size: Some(Vec2::splat(TILE_SIZE * 0.8)),
+                    ..Default::default()
+            },
+            Fruit {
+                // level: 1, 
+                color: TEAL, 
+                fruit_radius: 8.0, 
+                collide_radius: 16.0, 
+                base_points: 100, 
+                is_eaten: false,
+            },
+            Transform::from_translation(Vec3::new(
+                    spawn_location.0.x,
+                    spawn_location.0.y,
+                    2.0,
+            )),
+            DespawnAfter(Timer::from_seconds(10.0, TimerMode::Once)),
+        ));
+    }
+}
+
+pub fn fruit_despawn_system(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut query: Query<(Entity, &mut DespawnAfter)>,
+) {
+    for (entity, mut despawn_timer) in &mut query {
+        despawn_timer.0.tick(time.delta());
+        if despawn_timer.0.finished() {
+            println!("De-Spawning Fruit");
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+pub fn fruit_collision_system(
+    mut commands: Commands,
+    pacman_query: Query<&Transform, With<Pacman>>,
+    mut fruit_query: Query<(Entity, &Transform, &Fruit)>,
+    mut score: ResMut<Score>,
+    game_level: Res<GameLevel>,
+) {
+    if let Ok(pacman_transform) = pacman_query.single() {
+        for (fruit_entity, fruit_transform, fruit) in fruit_query.iter_mut() {
+            // Check if Pac-Man is at the same position as a fruit (simple collision detection)
+            let distance = pacman_transform
+                .translation
+                .distance(fruit_transform.translation);
+            if distance < fruit.collide_radius {
+                // Collision detected, remove fruit
+                commands.entity(fruit_entity).despawn();
+
+                // Update score based on fruit type
+                score.0 += fruit.base_points + (100 * (game_level.0 as u32 - 1));
+                println!("fruit collected! New score: {}", score.0);
+            }
+        }
+    }
+}
+
 //// Utilities - Enums, Structs, etc. ////
 
 // Define directions and their opposites to support node spawning and movement systems
@@ -1787,6 +1929,12 @@ pub enum GhostMode {
     Ambush,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum FruitMode {
+    WaitingToSpawn,
+    OnTheRun,
+}
+
 
 //// Application ////
 pub fn main() {
@@ -1810,6 +1958,9 @@ pub fn main() {
         .insert_resource(NodeGroup::new())
         .insert_resource(Score::default())
         .insert_resource(GhostGroup::new())
+        .insert_resource(FruitSpawnTimer {timer: Timer::from_seconds(30.0, TimerMode::Repeating)})
+        .insert_resource(FruitSpawnLocation(Vec2::new(-184.0, 16.0)))
+        .insert_resource(GameLevel(1))
         // States
         .init_state::<GameState>()
         // Systems - Startup
@@ -1861,6 +2012,9 @@ pub fn main() {
             ghost_mode_transition_system,
             ghost_movement_system,
             ghost_collision_system,
+            fruit_spawn_system,
+            fruit_despawn_system,
+            fruit_collision_system,
             pause_input_system,
         ).run_if(in_state(GameState::InGame))
         )
