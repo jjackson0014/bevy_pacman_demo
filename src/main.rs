@@ -884,6 +884,9 @@ pub struct FruitSpawnTimer {
 #[derive(Resource)]
 pub struct FruitSpawnLocation(pub Vec2);
 
+#[derive(Resource)]
+pub struct TransitionTimer(pub Timer);
+
 /// Systems ////
 
 // System to spawn a default camera
@@ -1652,6 +1655,8 @@ pub fn ghost_collision_system(
     pacman_query: Query<&Transform, With<Pacman>>,
     mut ghost_query: Query<(Entity, &Transform, &mut Ghost)>,
     mut score: ResMut<Score>,
+    mut next_menu_state: ResMut<NextState<GameState>>,
+    mut lives: ResMut<PacManLives>
 ) {
     if let Ok(pacman_transform) = pacman_query.single() {
         for (ghost_entity, ghost_transform, mut ghost) in ghost_query.iter_mut() {
@@ -1674,7 +1679,18 @@ pub fn ghost_collision_system(
                     println!("Ghost in Spawn mode - ignoring collision");
                 } else {
                     // If the Ghost is not in Freight Mode - Pacman dies
-                    // println!("Ghost in active mode - pacman dies");
+                    println!("Ghost in active mode - pacman dies");
+                    println!("Current Lives: {:?}", lives.0);
+                    lives.0 -= 1;
+                    println!("New Lives: {:?}", lives.0);
+                    if lives.0 >= 1 {
+                        next_menu_state.set(GameState::Death);
+                        println!("Keep Going!");
+                    } else {
+                        next_menu_state.set(GameState::GameOver);
+                        println!("Game Over!");
+                    };
+                    
                 }
             }
         }
@@ -1688,7 +1704,8 @@ pub enum GameState {
     NewGame,
     InGame,
     Pause,
-    Death
+    Death,
+    GameOver,
 }
 
 pub fn setup_pause_menu_instructions (
@@ -1722,6 +1739,7 @@ pub fn setup_pause_menu_instructions (
     let center_text_string = match current_menu_state.get() {
         GameState::NewGame => "Press Space to Start a New Game",
         GameState::Pause => "Press Space to Resume Game",
+        GameState::GameOver => "Game Over. Press Space to Restart",
         _ => "Issue Choosing Text",
     };
 
@@ -1782,8 +1800,12 @@ pub fn pause_input_system(
                 next_menu_state.set(GameState::Pause);
                 println!("Pausing Game");
             }
+            GameState::GameOver => {
+                next_menu_state.set(GameState::NewGame);
+                println!("Returning to Start");
+            }
             _ => {
-                println!("No Game State Found: {:?}",current_menu_state.get());
+                println!("No Valid Game State Found: {:?}",current_menu_state.get());
             }
         }
     }
@@ -1871,6 +1893,53 @@ pub fn fruit_collision_system(
             }
         }
     }
+}
+
+pub fn setup_death_state(
+    mut commands: Commands,
+    query: Query<Entity, Or<(With<Pacman>, With<Ghost>)>>,
+) {
+    for entity in &query {
+        commands.entity(entity).despawn();
+    }
+
+    commands.insert_resource(TransitionTimer(Timer::from_seconds(3.0, TimerMode::Once)));
+}
+
+pub fn tick_death_timer(
+    time: Res<Time>,
+    mut timer: ResMut<TransitionTimer>,
+    mut next_state: ResMut<NextState<GameState>>,
+) {
+    timer.0.tick(time.delta());
+    if timer.0.finished() {
+        next_state.set(GameState::InGame);
+    }
+}
+
+pub fn initialize_pacman_lives(
+    mut lives: ResMut<PacManLives>
+) {
+    lives.0 = 3;
+    println!("Starting a new game with 3 lives")
+}
+
+pub fn setup_game_over(
+    mut commands: Commands,
+    query: Query<Entity, Or<(With<Pacman>, With<Ghost>, With<MapNode>, With<Pellet>, With<Fruit>,)>>,
+    mut node_group: ResMut<NodeGroup>,
+    mut score: ResMut<Score>,
+    mut ghosts: ResMut<GhostGroup>,
+    mut level: ResMut<GameLevel>,
+) {
+    for entity in &query {
+        commands.entity(entity).despawn();
+    }
+
+    node_group.node_list.clear();
+    score.0 = 0;
+    ghosts.ghost_list.clear();
+    level.0 = 1;
 }
 
 //// Utilities - Enums, Structs, etc. ////
@@ -1961,11 +2030,12 @@ pub fn main() {
         .insert_resource(FruitSpawnTimer {timer: Timer::from_seconds(30.0, TimerMode::Repeating)})
         .insert_resource(FruitSpawnLocation(Vec2::new(-184.0, 16.0)))
         .insert_resource(GameLevel(1))
+        .insert_resource(PacManLives(1))
         // States
         .init_state::<GameState>()
         // Systems - Startup
+        .add_systems(Startup, camera_setup)
         .add_systems(OnEnter(GameState::NewGame), (
-            camera_setup,
             // Setup the map
             load_maze,
             maze_to_nodes,
@@ -1994,7 +2064,6 @@ pub fn main() {
         //
         .add_systems( OnEnter(GameState::NewGame), (
             setup_pause_menu_instructions,
-            pause_input_system,
         ))
         .add_systems(Update, (
             pause_input_system
@@ -2002,7 +2071,27 @@ pub fn main() {
         ))
         .add_systems( OnExit(GameState::NewGame), (
             despawn_menus::<OnPauseScreen>,
+            initialize_pacman_lives,
         ))
+        // Death
+        .add_systems(OnEnter(GameState::Death), setup_death_state)
+        .add_systems(Update, tick_death_timer.run_if(in_state(GameState::Death)))
+        .add_systems(OnExit(GameState::Death), (
+            Pacman::spawn_pacman,
+            // Spawn Ghosts
+            establish_ghost_group,
+            render_ghosts,
+            Ghost::initialize_ghost_movement,
+        ).chain())
+        // Game Over
+        .add_systems( OnEnter(GameState::GameOver), (
+            setup_pause_menu_instructions,
+        ))
+        .add_systems(Update, (
+            pause_input_system
+            ).run_if(in_state(GameState::GameOver)
+        ))
+        .add_systems(OnExit(GameState::GameOver), setup_game_over)
         // Systems - Update
         .add_systems(Update, (
             pacman_input_system,
