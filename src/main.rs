@@ -101,7 +101,7 @@ impl Pacman {
                     }),
                     ..Default::default()
                 },
-                Transform::from_translation(Vec3::new(spawn_node_position.x, spawn_node_position.y, 1.0)),
+                Transform::from_translation(Vec3::new(spawn_node_position.x, spawn_node_position.y, 2.0)),
                 SpriteAnimation {
                     frames: 4,
                     current_frame: 0,
@@ -1347,7 +1347,7 @@ pub fn render_pellets(
                 Transform::from_translation(Vec3::new(
                     x as f32 * TILE_SIZE + X_OFFSET,
                     -(y as f32 * TILE_SIZE) + Y_OFFSET,
-                    2.0,
+                    1.0,
                 )),
             ));
         }
@@ -1445,7 +1445,7 @@ pub fn render_ghosts(
                 }),
                 ..default()
             },
-            Transform::from_translation(Vec3::new(ghost.node_position.x, ghost.node_position.y, 0.5)),
+            Transform::from_translation(Vec3::new(ghost.node_position.x, ghost.node_position.y, 2.0)),
             SpriteAnimation {
                 frames: 4,
                 current_frame: 0,
@@ -2082,7 +2082,7 @@ pub fn fruit_spawn_system(
             Transform::from_translation(Vec3::new(
                     spawn_location.0.x,
                     spawn_location.0.y,
-                    2.0,
+                    1.5,
             )),
             SpriteAnimation {
                 frames: 4,
