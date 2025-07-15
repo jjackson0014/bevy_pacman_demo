@@ -148,7 +148,7 @@ impl Pacman {
                     .insert((label.clone(), clip), texture_atlas_layout);
             }
         } else {
-            println!("Couldn't find spawn node for pacman");
+            // println!("Couldn't find spawn node for pacman");
         }
     }
 
@@ -388,23 +388,23 @@ impl Ghost {
             //     self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
             // }
             GhostMode::Scatter => {
-                println!("Changing From Scatter to Chase");
+                // println!("Changing From Scatter to Chase");
                 self.mode = GhostMode::Chase;
                 self.mode_timer = Timer::from_seconds(20.0, TimerMode::Repeating);
             }
             GhostMode::Chase => {
-                println!("Changing from Chase to Scatter");
+                // println!("Changing from Chase to Scatter");
                 self.mode = GhostMode::Scatter;
                 self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
             }
             GhostMode::Freight => {
-                println!("Changing from Freight to {:?}", self.global_mode);
+                // println!("Changing from Freight to {:?}", self.global_mode);
                 self.mode = self.global_mode;
                 self.speed = 100.0;
                 self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
             }
             GhostMode::Spawn => {
-                println!("Changing from Spawn to {:?}", self.global_mode);
+                // println!("Changing from Spawn to {:?}", self.global_mode);
                 self.mode = self.global_mode;
                 self.speed = 100.0;
                 self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
@@ -1299,35 +1299,35 @@ pub fn pacman_node_based_movement_system(
 
                     // Check if the node is a portal
                     if node.is_portal {
-                        println!("Arrived at Portal");
+                        // println!("Arrived at Portal");
                         // let grid_x = ((node.position.x + X_OFFSET) / TILE_SIZE) as usize;
                         // let grid_y = ((node.position.y - Y_OFFSET) / TILE_SIZE) as usize;
 
-                        println!("Current Node: {:?}", pacman.node_position);
+                        // println!("Current Node: {:?}", pacman.node_position);
 
                         if let Some(opposite_position) = find_opposite_portal(&node) {
-                            println!("Ran exit finding function");
+                            // println!("Ran exit finding function");
 
                             let opp_grid_x =
                                 ((opposite_position.x - X_OFFSET) / TILE_SIZE) as usize;
                             let opp_grid_y =
                                 ((opposite_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
-                            println!(
-                                "Came up with Opposite Node x, y: {},{}",
-                                opp_grid_x, opp_grid_y
-                            );
-                            println!(
-                                "Opposite Node Found: {:?}",
-                                node_group
-                                    .node_list
-                                    .get(&(opp_grid_x as usize, opp_grid_y as usize))
-                            );
+                            // println!(
+                            //     "Came up with Opposite Node x, y: {},{}",
+                            //     opp_grid_x, opp_grid_y
+                            // );
+                            // println!(
+                            //     "Opposite Node Found: {:?}",
+                            //     node_group
+                            //         .node_list
+                            //         .get(&(opp_grid_x as usize, opp_grid_y as usize))
+                            // );
 
                             if let Some(&opposite_entity) = node_group
                                 .node_list
                                 .get(&(opp_grid_x as usize, opp_grid_y as usize))
                             {
-                                println!("Found opposite portal");
+                                //println!("Found opposite portal");
                                 // Transport Pac-Man to the opposite portal node
                                 if let Ok(opposite_node) = node_query.get(opposite_entity) {
                                     transform.translation = Vec3::new(
@@ -1462,7 +1462,7 @@ pub fn pellet_collision_system(
 
                 // Update score based on pellet type
                 score.0 += pellet.base_points;
-                // println!("Pellet collected! New score: {}", score.0);
+                println!("Pellet collected! New score: {}", score.0);
 
                 // Start Freight Mode if the pellet was a power pellet
                 if pellet.is_power {
@@ -1699,7 +1699,7 @@ pub fn ghost_movement_system(
                 );
                 continue;
             } else if timer.just_finished() && ghost.mode == GhostMode::Freight {
-                println!("Resetting {:?} to global mode after delayed release", ghost.name);
+                // println!("Resetting {:?} to global mode after delayed release", ghost.name);
                 ghost.toggle_mode();
             } else if timer.just_finished() {
                 // println!("Timer finished for {:?}",  ghost.name);
@@ -1727,35 +1727,35 @@ pub fn ghost_movement_system(
 
                     // Check for portal disable [TODO]
                     if node.is_portal {
-                        println!("Arrived at Portal");
+                        // println!("Arrived at Portal");
                         // let grid_x = ((node.position.x + X_OFFSET) / TILE_SIZE) as usize;
                         // let grid_y = ((node.position.y - Y_OFFSET) / TILE_SIZE) as usize;
 
                         // println!("Current Node: {:?}", ghost.node_position);
 
                         if let Some(opposite_position) = find_opposite_portal(&node) {
-                            println!("Ran exit finding function");
+                            // println!("Ran exit finding function");
 
                             let opp_grid_x =
                                 ((opposite_position.x - X_OFFSET) / TILE_SIZE) as usize;
                             let opp_grid_y =
                                 ((opposite_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
-                            println!(
-                                "Came up with Opposite Node x, y: {},{}",
-                                opp_grid_x, opp_grid_y
-                            );
-                            println!(
-                                "Opposite Node Found: {:?}",
-                                nodes
-                                    .node_list
-                                    .get(&(opp_grid_x as usize, opp_grid_y as usize))
-                            );
+                            // println!(
+                            //     "Came up with Opposite Node x, y: {},{}",
+                            //     opp_grid_x, opp_grid_y
+                            // );
+                            // println!(
+                            //     "Opposite Node Found: {:?}",
+                            //     nodes
+                            //         .node_list
+                            //         .get(&(opp_grid_x as usize, opp_grid_y as usize))
+                            // );
 
                             if let Some(&opposite_entity) = nodes
                                 .node_list
                                 .get(&(opp_grid_x as usize, opp_grid_y as usize))
                             {
-                                println!("Found opposite portal");
+                                // println!("Found opposite portal");
                                 // Transport Ghost to the opposite portal node
                                 if let Ok(opposite_node) = node_query.get(opposite_entity) {
                                     transform.translation = Vec3::new(
@@ -1851,7 +1851,7 @@ pub fn ghost_movement_system(
                             }
 
                             if ghost.path.is_empty() || ghost.path_target.is_none() {
-                                println!("No path found. Ghost will stop.");
+                                // println!("No path found. Ghost will stop.");
                                 ghost.node_direction = PacManDirection::Stop;
                                 ghost.path_target = None;
                                 continue;
@@ -1862,7 +1862,7 @@ pub fn ghost_movement_system(
                             // If the ghost reached its goal AND is in Spawn mode (i.e. it made it back)...
                             // Flip the mode back to global mode
                             if ghost.mode == GhostMode::Spawn {
-                                println!("Reached Spawn Node");
+                                // println!("Reached Spawn Node");
                                 ghost.toggle_mode();
                             }
                             continue;
@@ -1966,16 +1966,16 @@ pub fn update_ghost_path(
     );
 
     if start_position == target_position {
-        println!(
-            "Ghost {:?} already at target {:?}",
-            ghost.name, target_position
-        );
+        // println!(
+        //     "Ghost {:?} already at target {:?}",
+        //     ghost.name, target_position
+        // );
 
         if ghost.mode == GhostMode::Spawn {
-            println!(
-                "Ghost {:?} reached Spawn Node – toggling back to {:?}",
-                ghost.name, ghost.global_mode
-            );
+            // println!(
+            //     "Ghost {:?} reached Spawn Node – toggling back to {:?}",
+            //     ghost.name, ghost.global_mode
+            // );
             ghost.toggle_mode();
         }
 
@@ -1985,7 +1985,7 @@ pub fn update_ghost_path(
     }
 
     let valid_target = if !nodes.contains_key(&target_position) || target_position == start_position {
-        println!("Invalid or Same Target {:?}, recalculating fallback", target_position);
+        //println!("Invalid or Same Target {:?}, recalculating fallback", target_position);
 
         // Pick a random valid neighbor
         if let Some(neighbors) = nodes.get(&start_position) {
@@ -2024,7 +2024,7 @@ pub fn update_ghost_path(
         }
     } else {
         // If there is no valid next node i.e. ghost has landed on pacman and pacman isnt moving...
-        println!("No Valid Next Node")
+        // println!("No Valid Next Node")
         // ghost.path_target = None;
     }
 }
@@ -2036,12 +2036,6 @@ pub fn update_all_ghost_paths(
 ) {
     for mut ghost in ghost_query.iter_mut() {
         update_ghost_path(&mut ghost, target_position, nodes);
-    }
-}
-
-pub fn debug_nodes_graph(nodes: &HashMap<(usize, usize), Vec<(usize, usize)>>) {
-    for (pos, neighbors) in nodes {
-        println!("Node: {:?}, Neighbors: {:?}", pos, neighbors);
     }
 }
 
@@ -2215,7 +2209,7 @@ pub fn ghost_collision_system(
                     
 
                 } else if ghost.mode == GhostMode::Spawn {
-                    println!("Ghost in Spawn mode - ignoring collision");
+                    // println!("Ghost in Spawn mode - ignoring collision");
                 } else {
                     // If the Ghost is not in Freight Mode - Pacman dies
                     println!("Ghost in active mode - pacman dies");
@@ -2281,7 +2275,7 @@ pub fn setup_pause_menu_instructions(
         _ => "Issue Choosing Text",
     };
 
-    println!("Text: {:?}", center_text_string);
+    // println!("Text: {:?}", center_text_string);
 
     let center_text_entity = commands
         .spawn((
@@ -2631,7 +2625,7 @@ pub fn trigger_animation_event_system(
                 }
             }
         } else {
-            println!("No animation found for entity: {:?}", event.entity);
+            // println!("No animation found for entity: {:?}", event.entity);
         }
     }
 }
