@@ -1375,7 +1375,8 @@ pub fn pellet_collision_system(
     pacman_query: Query<&Transform, With<Pacman>>,
     mut pellet_query: Query<(Entity, &Transform, &Pellet)>,
     mut score: ResMut<Score>,
-    mut ghost_query: Query<&mut Ghost>,
+    mut ghost_query: Query<(Entity, &mut Ghost)>,
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
 ) {
     if let Ok(pacman_transform) = pacman_query.single() {
         for (pellet_entity, pellet_transform, pellet) in pellet_query.iter_mut() {
@@ -1393,8 +1394,25 @@ pub fn pellet_collision_system(
 
                 // Start Freight Mode if the pellet was a power pellet
                 if pellet.is_power {
-                    for mut ghost in ghost_query.iter_mut() {
+                    for (entity, mut ghost) in ghost_query.iter_mut() {
                         ghost.set_freight_mode();
+
+                        let clip = match ghost.node_direction {
+                            PacManDirection::Left => {AnimationClip::WalkLeft}
+                            PacManDirection::Right => {AnimationClip::WalkRight}
+                            PacManDirection::Up => {AnimationClip::WalkUp}
+                            PacManDirection::Down => {AnimationClip::WalkDown}
+                            _ => AnimationClip::Idle
+                        };
+
+                        trigger_writer.write(TriggerAnimationEvent {
+                            entity,
+                            clip,
+                            looping: true,
+                            frames: 4,
+                            frame_duration: 0.1,
+                            revert_to: Some(AnimationClip::Idle),
+                        });
                     }
                 }
             }
@@ -1481,6 +1499,55 @@ pub fn render_ghosts(
                 .insert((label.clone(), clip), texture_atlas_layout);
         }
     }
+
+    for (clip, _suffix) in [
+            (AnimationClip::WalkLeft, "walk_left"),
+            (AnimationClip::WalkRight, "walk_right"),
+            (AnimationClip::WalkUp, "walk_up"),
+            (AnimationClip::WalkDown, "walk_down"),
+        ] {
+            let path = format!("sprites/spawn.png");
+            let texture: Handle<Image> = asset_server.load(path);
+            animation_library
+                .images
+                .insert(("spawn".to_string(), clip), texture.clone());
+
+            let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+                UVec2 { x: (16), y: (16) },
+                4,
+                1,
+                None,
+                None,
+            ));
+            animation_library
+                .atlas_layouts
+                .insert(("spawn".to_string(), clip), texture_atlas_layout);
+        }
+
+        for (clip, _suffix) in [
+            (AnimationClip::WalkLeft, "walk_left"),
+            (AnimationClip::WalkRight, "walk_right"),
+            (AnimationClip::WalkUp, "walk_up"),
+            (AnimationClip::WalkDown, "walk_down"),
+        ] {
+            let path = format!("sprites/freight.png");
+            let texture: Handle<Image> = asset_server.load(path);
+            animation_library
+                .images
+                .insert(("freight".to_string(), clip), texture.clone());
+
+            let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+                UVec2 { x: (16), y: (16) },
+                4,
+                1,
+                None,
+                None,
+            ));
+            animation_library
+                .atlas_layouts
+                .insert(("freight".to_string(), clip), texture_atlas_layout);
+        }
+
 }
 
 pub fn establish_ghost_group(
@@ -1885,14 +1952,38 @@ pub fn astar_pathfinding(
     (None, None)
 }
 
-pub fn ghost_mode_transition_system(time: Res<Time>, mut query: Query<&mut Ghost>) {
-    for mut ghost in query.iter_mut() {
+pub fn ghost_mode_transition_system(
+    time: Res<Time>, 
+    mut query: Query<(Entity, &mut Ghost)>,
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
+) {
+    for (entity, mut ghost) in query.iter_mut() {
         ghost.mode_timer.tick(time.delta());
         // println!("Mode: {:?} Timer: {:?}", ghost.mode, ghost.mode_timer);
 
         if ghost.mode_timer.just_finished() {
             ghost.toggle_mode();
+
+            let clip = match ghost.node_direction {
+                PacManDirection::Left => {AnimationClip::WalkLeft}
+                PacManDirection::Right => {AnimationClip::WalkRight}
+                PacManDirection::Up => {AnimationClip::WalkUp}
+                PacManDirection::Down => {AnimationClip::WalkDown}
+                _ => AnimationClip::Idle
+            };
+
+            trigger_writer.write(TriggerAnimationEvent {
+                entity,
+                clip,
+                looping: true,
+                frames: 4,
+                frame_duration: 0.1,
+                revert_to: Some(AnimationClip::Idle),
+            });
+
+            
             // println!("New Mode: {:?} Timer: {:?}", ghost.mode, ghost.mode_timer);
+
         }
     }
 }
@@ -1904,9 +1995,10 @@ pub fn ghost_collision_system(
     mut score: ResMut<Score>,
     mut next_menu_state: ResMut<NextState<GameState>>,
     mut lives: ResMut<PacManLives>,
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
 ) {
     if let Ok(pacman_transform) = pacman_query.single() {
-        for (_ghost_entity, ghost_transform, mut ghost) in ghost_query.iter_mut() {
+        for (entity, ghost_transform, mut ghost) in ghost_query.iter_mut() {
             // Check if Pac-Man is at the same position as a ghost (simple collision detection)
             let distance = pacman_transform
                 .translation
@@ -1921,6 +2013,25 @@ pub fn ghost_collision_system(
 
                     // Change Ghost to Spawn mode
                     ghost.set_spawn_mode();
+
+                    let clip = match ghost.node_direction {
+                        PacManDirection::Left => {AnimationClip::WalkLeft}
+                        PacManDirection::Right => {AnimationClip::WalkRight}
+                        PacManDirection::Up => {AnimationClip::WalkUp}
+                        PacManDirection::Down => {AnimationClip::WalkDown}
+                        _ => AnimationClip::Idle
+                    };
+
+                    trigger_writer.write(TriggerAnimationEvent {
+                    entity,
+                    clip,
+                    looping: true,
+                    frames: 4,
+                    frame_duration: 0.1,
+                    revert_to: Some(AnimationClip::Idle),
+                });
+                    
+
                 } else if ghost.mode == GhostMode::Spawn {
                     println!("Ghost in Spawn mode - ignoring collision");
                 } else {
@@ -2300,12 +2411,18 @@ pub fn trigger_animation_event_system(
     for event in events.read() {
         if let Ok((entity, mut anim, mut sprite)) = query.get_mut(event.entity) {
             let name = if let Ok(ghost) = ghost_query.get(entity) {
-                ghost.name.clone() // Use ghost's actual name
+                match ghost.mode {
+                    GhostMode::Ambush | GhostMode::Scatter | GhostMode::Chase=> ghost.name.clone(),
+                    GhostMode::Spawn => "spawn".to_string(),
+                    GhostMode::Freight => "freight".to_string(),
+                    // _ => ghost.name.clone()
+                }
             } else if let Ok(_fruit) = fruit_query.get(entity) {
                 format!("fruit_{}", game_level.0.to_string())
             } else {
                 "pacman".to_string()
             };
+
             let key = (name, event.clip.clone());
 
             if let Some(new_atlas) = animation_library.atlas_layouts.get(&key) {
