@@ -68,9 +68,22 @@ impl Pacman {
     pub fn spawn_pacman(
         mut commands: Commands,
         node_query: Query<(Entity, &MapNode)>,
+        asset_server: Res<AssetServer>,
+        mut atlas_layouts: ResMut<Assets<TextureAtlasLayout>>,
+        mut animation_library: ResMut<AnimationLibrary>,
     ) {
         let spawn_node_position = Vec2::new(-200.0, 112.0);
-        
+        let sprite_path = format!("sprites/pacman_front_idle_anim.png");
+        let texture: Handle<Image> = asset_server.load(sprite_path);
+        animation_library.images.insert(("pacman".to_string(), AnimationClip::Idle), texture.clone());
+
+        let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+            UVec2 { x: (16), y: (16) }, 4, 1, None, None
+        ));
+
+        animation_library.atlas_layouts.insert(("pacman".to_string(), AnimationClip::Idle), texture_atlas_layout.clone());
+
+
         if let Some((node_entity, node)) = node_query
             .iter()
             .find(|(_, map_node)| map_node.position == spawn_node_position)
@@ -80,12 +93,42 @@ impl Pacman {
             commands.spawn((
                 Pacman::new(spawn_node_position, node_entity, None),
                 Sprite {
-                        color: YELLOW,
-                        custom_size: Some(Vec2::splat(TILE_SIZE * 0.8)),
-                        ..Default::default()
+                    image: texture.clone(),
+                    custom_size: Some(Vec2::splat(TILE_SIZE)),
+                    texture_atlas: Some(TextureAtlas {
+                        layout: texture_atlas_layout.clone(),
+                        index: 0, // Assuming the first frame is the idle frame
+                    }),
+                    ..Default::default()
                 },
                 Transform::from_translation(Vec3::new(spawn_node_position.x, spawn_node_position.y, 1.0)),
+                SpriteAnimation {
+                    frames: 4,
+                    current_frame: 0,
+                    timer: Timer::from_seconds(0.15, TimerMode::Repeating),
+                    looping: true,
+                    finished: false,
+                    next: None,
+                },
             ));
+
+            for (clip, suffix) in [
+                (AnimationClip::WalkLeft, "walk_left"),
+                (AnimationClip::WalkRight, "walk_right"),
+                (AnimationClip::WalkUp, "walk_up"),
+                (AnimationClip::WalkDown, "walk_down"),
+            ] {
+                let label = "pacman".to_string();
+                let path = format!("sprites/{}_{}.png", label, suffix);
+                let texture: Handle<Image> = asset_server.load(path);
+                animation_library.images.insert((label.clone(), clip), texture.clone());
+
+                let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+                    UVec2 { x: (16), y: (16) }, 4, 1, None, None
+                ));
+                animation_library.atlas_layouts.insert((label.clone(), clip), texture_atlas_layout);
+            }
+
         } else {
             println!("Couldn't find spawn node for pacman");
         }
@@ -139,6 +182,7 @@ impl Pacman {
         // If a valid target node exists, set it as the target node
         if next_node != self.current_node {
             self.target_node = Some(next_node);
+
         } else {
             // If no valid target, stop Pac-Man
             self.node_direction = PacManDirection::Stop;
@@ -346,10 +390,11 @@ impl Ghost {
 
     pub fn initialize_ghost_movement (
         // commands: Commands,
-        mut query: Query<(&mut Ghost, &mut Transform)>,
-        node_query: Query<&MapNode>
+        mut query: Query<(Entity, &mut Ghost, &mut Transform)>,
+        node_query: Query<&MapNode>,
+        mut trigger_writer: EventWriter<TriggerAnimationEvent>,
     ) {
-        for (mut ghost, mut transform) in query.iter_mut() {
+        for (entity , mut ghost, mut transform) in query.iter_mut() {
             let valid_directions = ghost.valid_directions(&node_query);
             // println!("Valid Spawn Directions: {:?}", valid_directions);
             if let Some(new_direction) = ghost.choose_random_direction(&valid_directions) {
@@ -623,6 +668,27 @@ impl Fruit {
 #[derive(Component)]
 pub struct DespawnAfter(Timer);
 
+// Sprite Animation Component
+#[derive(Component)]
+pub struct SpriteAnimation {
+    pub frames: usize, // Number of frames in the animation
+    pub current_frame: usize, // Current frame index
+    pub timer: Timer, // Timer to control frame updates
+    pub looping: bool, // Whether the animation should loop
+    pub finished: bool, // Whether the animation has finished
+    pub next: Option<AnimationClip>, // Optional next animation to play
+}
+
+// Enum for Animation Clip types
+#[derive(Debug, Hash, Clone, Copy, PartialEq, Eq)]
+pub enum AnimationClip {
+    Idle,
+    WalkLeft,
+    WalkRight,
+    WalkUp,
+    WalkDown,
+}
+
 /// Resources ////
 
 // MazeCell - Cell Types for the maze
@@ -887,6 +953,13 @@ pub struct FruitSpawnLocation(pub Vec2);
 #[derive(Resource)]
 pub struct TransitionTimer(pub Timer);
 
+// The AnimationLibrary resource holds the animation atlas layouts and images for different animation clips
+#[derive(Resource, Default)]
+pub struct AnimationLibrary {
+    pub atlas_layouts: HashMap<(String, AnimationClip), Handle<TextureAtlasLayout>>, 
+    pub images: HashMap<(String, AnimationClip), Handle<Image>>,
+}
+
 /// Systems ////
 
 // System to spawn a default camera
@@ -1066,10 +1139,11 @@ pub fn render_nodes_as_quads(
 // Collect Keyboard input and store it in the pacman component
 pub fn pacman_input_system(
     keyboard_input: Res<ButtonInput<KeyCode>>,
-    mut pacman_query: Query<&mut Pacman>,
+    mut pacman_query: Query<(Entity, &mut Pacman)>,
     node_query: Query<&MapNode>,
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
 ) {
-    for mut pacman in pacman_query.iter_mut() {
+    for (entity, mut pacman) in pacman_query.iter_mut() {
 
         let new_direction = if keyboard_input.pressed(KeyCode::ArrowUp) {
             Some(PacManDirection::Up)
@@ -1082,26 +1156,68 @@ pub fn pacman_input_system(
         } else {
             None
         };
+
+
         
 
         if let Some(direction) = new_direction {
+
+            // Animation logic based on movement direction
+            let clip = match direction {
+                PacManDirection::Left => {AnimationClip::WalkLeft}
+                PacManDirection::Right => {AnimationClip::WalkRight}
+                PacManDirection::Up => {AnimationClip::WalkUp}
+                PacManDirection::Down => {AnimationClip::WalkDown}
+                _ => AnimationClip::Idle
+            };
+
             // If Pac-Man is currently stopped, start moving in the new direction
             if pacman.node_direction == PacManDirection::Stop {
-                pacman.set_direction_and_target(direction, &node_query, false);
+                pacman.set_direction_and_target(
+                    direction, 
+                    &node_query, 
+                    false,
+                );
+
+                trigger_writer.write(TriggerAnimationEvent {
+                    entity,
+                    clip,
+                    looping: true,
+                    frames: 4,
+                    frame_duration: 0.1,
+                    revert_to: Some(AnimationClip::Idle),
+                });
+
                 pacman.queued_direction = None; // Clear the queue since we're starting immediately
                 // println!("New Direction: {:?}", pacman.node_direction);
             // Reverse
             } else if pacman.node_direction.opposite() == direction {
-                pacman.set_direction_and_target(direction, &node_query, true);
-                pacman.queued_direction = None;
-                // println!("Reverse Input Detected{:?}", pacman.node_direction);
+                pacman.set_direction_and_target(
+                    direction, 
+                    &node_query, 
+                    true,
+                );
+                
+                println!("Reverse Input Detected{:?}", pacman.node_direction);
+                trigger_writer.write(TriggerAnimationEvent {
+                    entity,
+                    clip,
+                    looping: true,
+                    frames: 4,
+                    frame_duration: 0.1,
+                    revert_to: Some(AnimationClip::Idle),
+                });
             } else {
                 // Otherwise, queue the new direction to apply at the next node
                 pacman.queued_direction = Some(direction);
             }
         } else {
             let old_direction = pacman.node_direction;
-            pacman.set_direction_and_target(old_direction, &node_query, false);
+            pacman.set_direction_and_target(
+                old_direction, 
+                &node_query, 
+                false,
+        );
         }
     }
 }
@@ -1109,11 +1225,12 @@ pub fn pacman_input_system(
 // Pac-Man Node Movement System
 pub fn pacman_node_based_movement_system(
     time: Res<Time>, 
-    mut pacman_query: Query<(&mut Pacman, &mut Transform)>,
+    mut pacman_query: Query<(Entity, &mut Pacman, &mut Transform)>,
     node_query: Query<&MapNode>,
     node_group: Res<NodeGroup>, // Adding NodeGroup here to access `node_list`
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
 ) {
-    for (mut pacman, mut transform) in pacman_query.iter_mut() {
+    for (entity, mut pacman, mut transform) in pacman_query.iter_mut() {
         // Calculate incremental movement based on direction and speed
         let movement_distance = pacman.speed * time.delta_secs();
         let delta_movement = match pacman.node_direction {
@@ -1174,7 +1291,28 @@ pub fn pacman_node_based_movement_system(
                         // println!("Attempting to Apply Queued Direction {:?} ", queued_direction);
                         if pacman.valid_direction(queued_direction, &node_query) {
                            //  println!("Queued Direciton is valid");
-                            pacman.set_direction_and_target(queued_direction, &node_query, false);
+                            let clip = match queued_direction {
+                                PacManDirection::Left => {AnimationClip::WalkLeft}
+                                PacManDirection::Right => {AnimationClip::WalkRight}
+                                PacManDirection::Up => {AnimationClip::WalkUp}
+                                PacManDirection::Down => {AnimationClip::WalkDown}
+                                _ => AnimationClip::Idle
+                            };
+                            
+                            trigger_writer.write(TriggerAnimationEvent {
+                                entity,
+                                clip,
+                                looping: true,
+                                frames: 4,
+                                frame_duration: 0.1,
+                                revert_to: Some(AnimationClip::Idle),
+                            });
+
+                            pacman.set_direction_and_target(
+                                queued_direction, 
+                                &node_query, 
+                                false,
+                            );
                             pacman.queued_direction = None;
                         }
                     }
@@ -1280,19 +1418,60 @@ pub fn pellet_collision_system(
 pub fn render_ghosts(
     mut commands: Commands,
     query: Query<(Entity, &Ghost)>,
+    asset_server: Res<AssetServer>,
+    mut atlas_layouts: ResMut<Assets<TextureAtlasLayout>>,
+    mut animation_library: ResMut<AnimationLibrary>
 ) {
     for (entity, ghost) in query.iter() {
 
-        // println!("Ghost Color {:?}", ghost.color);
+        println!("Spawning Ghost {:?}", ghost.name);
+        let sprite_path = format!("sprites/{}_front_idle_anim.png", ghost.name);
+        let texture: Handle<Image> = asset_server.load(sprite_path);
+        animation_library.images.insert((ghost.name.to_string(), AnimationClip::Idle), texture.clone());
+
+        let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+            UVec2 { x: (16), y: (16) }, 4, 1, None, None
+        ));
+
+        animation_library.atlas_layouts.insert((ghost.name.to_string(), AnimationClip::Idle), texture_atlas_layout.clone());
 
         commands.entity(entity).insert((
             Sprite {
-                color: ghost.color,
-                custom_size: Some(Vec2::splat(TILE_SIZE * 0.8)), // Adjust size as needed
+                image: texture.clone(),
+                custom_size: Some(Vec2::splat(TILE_SIZE)),
+                texture_atlas: Some(TextureAtlas {
+                    layout: texture_atlas_layout.clone(),
+                    index: 0, // Assuming the first frame is the idle frame
+                }),
                 ..default()
             },
             Transform::from_translation(Vec3::new(ghost.node_position.x, ghost.node_position.y, 0.5)),
+            SpriteAnimation {
+                frames: 4,
+                current_frame: 0,
+                timer: Timer::from_seconds(0.15, TimerMode::Repeating),
+                looping: true,
+                finished: false,
+                next: None,
+            },
         ));
+
+            for (clip, suffix) in [
+                (AnimationClip::WalkLeft, "walk_left"),
+                (AnimationClip::WalkRight, "walk_right"),
+                (AnimationClip::WalkUp, "walk_up"),
+                (AnimationClip::WalkDown, "walk_down"),
+            ] {
+                let label = ghost.name.to_string();
+                let path = format!("sprites/{}_{}.png", label, suffix);
+                let texture: Handle<Image> = asset_server.load(path);
+                animation_library.images.insert((label.clone(), clip), texture.clone());
+
+                let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+                    UVec2 { x: (16), y: (16) }, 4, 1, None, None
+                ));
+                animation_library.atlas_layouts.insert((label.clone(), clip), texture_atlas_layout);
+            }
     }
 }
 
@@ -1341,12 +1520,13 @@ pub fn get_node_positions(
 // Ghost Node Movement System
 pub fn ghost_movement_system(
     time: Res<Time>,
-    mut query: Query<(&mut Ghost, &mut Transform)>,
+    mut query: Query<(Entity, &mut Ghost, &mut Transform)>,
     node_query: Query<&MapNode>,
     pacman_query: Query<&Pacman>,
     nodes: Res<NodeGroup>,
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
 ) {
-    for (mut ghost, mut transform) in query.iter_mut() {
+    for (entity, mut ghost, mut transform) in query.iter_mut() {
         
         // println!("Target at beginning of loop {:?}",ghost.target_node);
         
@@ -1415,6 +1595,25 @@ pub fn ghost_movement_system(
                                 // println!("Checking which direction to go");
                                 let direction = calculate_direction(ghost.node_position, next_node, TILE_SIZE);
                                 // println!("Ghost will go: {:?}", direction);
+
+                                // Animation logic based on movement direction
+                                let clip = match direction {
+                                    PacManDirection::Left => {AnimationClip::WalkLeft}
+                                    PacManDirection::Right => {AnimationClip::WalkRight}
+                                    PacManDirection::Up => {AnimationClip::WalkUp}
+                                    PacManDirection::Down => {AnimationClip::WalkDown}
+                                    _ => AnimationClip::Idle
+                                };
+
+                                trigger_writer.write(TriggerAnimationEvent {
+                                    entity,
+                                    clip,
+                                    looping: true,
+                                    frames: 4,
+                                    frame_duration: 0.1,
+                                    revert_to: Some(AnimationClip::Idle),
+                                });
+
                                 ghost.set_direction_and_target(direction, &node_query, false);
                             }
 
@@ -1439,6 +1638,24 @@ pub fn ghost_movement_system(
                                 // Find the direction of the next node  []
                                 // Set the direction and target using this new direction  []
                                 let direction = calculate_direction(ghost.node_position, next_node, TILE_SIZE);
+
+                                let clip = match direction {
+                                    PacManDirection::Left => {AnimationClip::WalkLeft}
+                                    PacManDirection::Right => {AnimationClip::WalkRight}
+                                    PacManDirection::Up => {AnimationClip::WalkUp}
+                                    PacManDirection::Down => {AnimationClip::WalkDown}
+                                    _ => AnimationClip::Idle
+                                };
+
+                                trigger_writer.write(TriggerAnimationEvent {
+                                    entity,
+                                    clip,
+                                    looping: true,
+                                    frames: 4,
+                                    frame_duration: 0.1,
+                                    revert_to: Some(AnimationClip::Idle),
+                                });
+
                                 ghost.set_direction_and_target(direction, &node_query, false);
 
                                 // Remove the reached node
@@ -1664,7 +1881,7 @@ pub fn ghost_collision_system(
             let distance = pacman_transform
                 .translation
                 .distance(ghost_transform.translation);
-            if distance < 0.8 as f32 {
+            if distance < 8.0 as f32 {
                 // println!("Pacman made contact with a ghost");
                 // If the Ghost is in Frieght Mode - Give points and set spawn
                 if ghost.mode == GhostMode::Freight {
@@ -1827,22 +2044,38 @@ pub fn fruit_spawn_system(
     mut commands: Commands,
     asset_server: Res<AssetServer>,
     spawn_location: Res<FruitSpawnLocation>,
+    level: Res<GameLevel>,
+    mut atlas_layouts: ResMut<Assets<TextureAtlasLayout>>,
+    mut animation_library: ResMut<AnimationLibrary>
 ) {
     timer.timer.tick(time.delta());
 
     if timer.timer.just_finished() {
-        println!("Spawning Fruit");
+        let sprite_path = format!("sprites/fruit_{}_front_idle_anim.png", level.0.to_string());
+        let texture: Handle<Image> = asset_server.load(sprite_path);
+        animation_library.images.insert((format!("fruit_{}", level.0.to_string()), AnimationClip::Idle), texture.clone());
+
+        let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+            UVec2 { x: (16), y: (16) }, 4, 1, None, None
+        ));
+
+        animation_library.atlas_layouts.insert((format!("fruit_{}", level.0.to_string()), AnimationClip::Idle), texture_atlas_layout.clone());
+
         commands.spawn((
             Sprite {
-                    color: TEAL,
-                    custom_size: Some(Vec2::splat(TILE_SIZE * 0.8)),
+                    image: texture.clone(),
+                    custom_size: Some(Vec2::splat(TILE_SIZE)),
+                    texture_atlas: Some(TextureAtlas {
+                        layout: texture_atlas_layout.clone(),
+                        index: 0, // Assuming the first frame is the idle frame
+                    }),
                     ..Default::default()
             },
             Fruit {
                 // level: 1, 
                 color: TEAL, 
-                fruit_radius: 8.0, 
-                collide_radius: 16.0, 
+                fruit_radius: 16.0, 
+                collide_radius: 8.0, 
                 base_points: 100, 
                 is_eaten: false,
             },
@@ -1851,6 +2084,14 @@ pub fn fruit_spawn_system(
                     spawn_location.0.y,
                     2.0,
             )),
+            SpriteAnimation {
+                frames: 4,
+                current_frame: 0,
+                timer: Timer::from_seconds(0.15, TimerMode::Repeating),
+                looping: true,
+                finished: false,
+                next: None,
+            },
             DespawnAfter(Timer::from_seconds(10.0, TimerMode::Once)),
         ));
     }
@@ -1898,11 +2139,13 @@ pub fn fruit_collision_system(
 pub fn setup_death_state(
     mut commands: Commands,
     query: Query<Entity, Or<(With<Pacman>, With<Ghost>)>>,
+    mut ghosts: ResMut<GhostGroup>,
 ) {
     for entity in &query {
         commands.entity(entity).despawn();
     }
 
+    ghosts.ghost_list.clear();
     commands.insert_resource(TransitionTimer(Timer::from_seconds(3.0, TimerMode::Once)));
 }
 
@@ -1940,6 +2183,115 @@ pub fn setup_game_over(
     score.0 = 0;
     ghosts.ghost_list.clear();
     level.0 = 1;
+}
+
+// This system animates sprites based on their SpriteAnimation component
+// It loops through the frames of the animation and updates the sprite's texture atlas index
+pub fn animate_sprite_system(
+    time: Res<Time>,
+    mut query: Query<(&mut Sprite, &mut SpriteAnimation)>,
+    // mut trigger_writer: EventWriter<TriggerAnimationEvent>,
+) {
+    for (mut sprite, mut anim) in &mut query {
+        if anim.finished {
+            continue;
+        }
+        anim.timer.tick(time.delta());
+        if anim.timer.just_finished() {
+            anim.current_frame += 1;
+            if anim.current_frame >= anim.frames {
+                if anim.looping {
+                    anim.current_frame = 0;
+                } else {
+                    anim.finished = true;
+                    // If there's a next animation clip, switch to it
+                    // [TODO] Right now, it does it just resets but doesnt change
+                    // if let Some(next_clip) = &anim.next {
+                    //     // anim.finished = false;
+                    //     // anim.current_frame = 0;
+                    //     // anim.looping = true;
+                    // }
+                    continue;
+                }
+            }
+            if let Some(texture_atlas) = sprite.texture_atlas.as_mut() {
+                texture_atlas.index = anim.current_frame;
+            }
+        }
+    }
+}
+
+// This system transitions to the next animation if the current one is finished
+pub fn transition_to_next_animation(
+    // mut commands: Commands,
+    mut query: Query<(Entity, &mut SpriteAnimation)>,
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
+) {
+    for (entity, mut anim) in &mut query {
+        if anim.finished {
+            if let Some(next_clip) = anim.next.take() {
+                anim.finished = false;
+
+                trigger_writer.write(TriggerAnimationEvent {
+                    entity,
+                    clip: next_clip,
+                    looping: true,
+                    frames: 4,
+                    frame_duration: 0.15,
+                    revert_to: None,
+                });
+            }
+        }
+    }
+}
+
+// This system listens for TriggerAnimationEvent and updates the SpriteAnimation component accordingly
+pub fn trigger_animation_event_system(
+    // mut commands: Commands,
+    mut events: EventReader<TriggerAnimationEvent>,
+    mut query: Query<(Entity, &mut SpriteAnimation, &mut Sprite)>,
+    ghost_query: Query<&Ghost>,
+    fruit_query: Query<&Fruit>,
+    animation_library: Res<AnimationLibrary>,
+    game_level: Res<GameLevel>,
+) {
+    for event in events.read() {
+        if let Ok((entity, mut anim, mut sprite)) = query.get_mut(event.entity) {
+            
+            let name = if let Ok(ghost) = ghost_query.get(entity) {
+                ghost.name.clone() // Use ghost's actual name
+            } else if let Ok(fruit) = fruit_query.get(entity) {
+                format!("fruit_{}", game_level.0.to_string())
+            } else {
+                "pacman".to_string()
+            };
+            let key = (name, event.clip.clone());
+
+
+            if let Some(new_atlas) = animation_library.atlas_layouts.get(&key) {
+                if let Some(new_image) = animation_library.images.get(&key) {
+
+                    sprite.image = new_image.clone();
+
+                    if let Some(texture_atlas) = sprite.texture_atlas.as_mut() {
+                        texture_atlas.layout = new_atlas.clone();
+                        texture_atlas.index = 0;
+                    }
+
+                    *anim = SpriteAnimation {
+                        frames: event.frames,
+                        current_frame: 0,
+                        timer: Timer::from_seconds(event.frame_duration, TimerMode::Repeating),
+                        looping: event.looping,
+                        finished: false,
+                        next: event.revert_to.clone(),
+                    };
+                }
+            }
+        } else {
+            println!("No animation found for entity: {:?}", event.entity);
+        }
+    }
 }
 
 //// Utilities - Enums, Structs, etc. ////
@@ -2004,6 +2356,17 @@ pub enum FruitMode {
     OnTheRun,
 }
 
+// This event is used to trigger an animation on a specific entity
+#[derive(Event)]
+pub struct TriggerAnimationEvent {
+    pub entity: Entity,
+    pub clip: AnimationClip,
+    pub looping: bool,
+    pub frames: usize,
+    pub frame_duration: f32,
+    pub revert_to: Option<AnimationClip>,
+}
+
 
 //// Application ////
 pub fn main() {
@@ -2031,6 +2394,8 @@ pub fn main() {
         .insert_resource(FruitSpawnLocation(Vec2::new(-184.0, 16.0)))
         .insert_resource(GameLevel(1))
         .insert_resource(PacManLives(1))
+        .init_resource::<AnimationLibrary>() // Initialize the AnimationLibrary resource
+        .add_event::<TriggerAnimationEvent>() // Add the TriggerAnimationEvent
         // States
         .init_state::<GameState>()
         // Systems - Startup
@@ -2105,6 +2470,9 @@ pub fn main() {
             fruit_despawn_system,
             fruit_collision_system,
             pause_input_system,
+            animate_sprite_system, // Broader system for animating sprites (i.e. looping through atlas frames)
+            transition_to_next_animation, // System to transition to the next animation based on the current state
+            trigger_animation_event_system, // System for triggering animation events and (potentially) changing the atlas
         ).run_if(in_state(GameState::InGame))
         )
         .run();
