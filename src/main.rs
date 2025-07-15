@@ -190,6 +190,7 @@ impl Pacman {
         node_query: &Query<&MapNode>,
         is_reverse: bool,
     ) {
+        
         // Update Pac-Man's direction
         self.node_direction = new_direction;
 
@@ -306,6 +307,20 @@ impl Pellet {
     }
 }
 
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum GhostType {
+    Blinky,
+    Pinky,
+    Inky,
+    Clyde,
+}
+
+#[derive(Resource, Default)]
+pub struct GhostReleaseTimers {
+    pub timers: HashMap<GhostType, Timer>,
+}
+
+
 #[derive(Component)]
 pub struct Ghost {
     pub spawn_node_position: Vec2,
@@ -326,6 +341,7 @@ pub struct Ghost {
     // Different Ghosts
     pub name: String,
     pub color: Color,
+    pub ghost_type: GhostType,
 }
 
 // Implementation
@@ -339,6 +355,7 @@ impl Ghost {
         scatter_target: Vec2,
         name: String,
         color: Color,
+        ghost_type: GhostType,
     ) -> Self {
         Ghost {
             spawn_node_position,
@@ -356,6 +373,7 @@ impl Ghost {
             scatter_target,
             name,
             color,
+            ghost_type,
         }
     }
 
@@ -364,11 +382,11 @@ impl Ghost {
     // If interrupted by respawn or power pellet(freight) then return to chase/scatter timer
     pub fn toggle_mode(&mut self) {
         match self.mode {
-            GhostMode::Ambush => {
-                println!("Changing From Ambush to Scatter");
-                self.mode = GhostMode::Scatter;
-                self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
-            }
+            // GhostMode::Ambush => {
+            //     println!("Changing From Ambush to Scatter");
+            //     self.mode = GhostMode::Scatter;
+            //     self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
+            // }
             GhostMode::Scatter => {
                 println!("Changing From Scatter to Chase");
                 self.mode = GhostMode::Chase;
@@ -395,7 +413,7 @@ impl Ghost {
     }
 
     pub fn set_freight_mode(&mut self) {
-        if self.mode != GhostMode::Ambush {
+        if self.mode != GhostMode::Spawn  {
             self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
             self.global_mode = self.mode;
             self.mode = GhostMode::Freight;
@@ -542,11 +560,58 @@ impl Ghost {
         }
     }
 
+    pub fn get_chase_tile(
+        &self,
+        pacman: &Pacman,
+        blinky: Option<Vec2>, // needed for Inky
+    ) -> Vec2 {
+        match self.ghost_type {
+            GhostType::Blinky => {
+                pacman.node_position
+            }
+            GhostType::Pinky => {
+                let offset = match pacman.node_direction {
+                    PacManDirection::Up => Vec2::new(0.0, TILE_SIZE * 4.0),
+                    PacManDirection::Down => Vec2::new(0.0, -TILE_SIZE * 4.0),
+                    PacManDirection::Left => Vec2::new(-TILE_SIZE * 4.0, 0.0),
+                    PacManDirection::Right => Vec2::new(TILE_SIZE * 4.0, 0.0),
+                    _ => Vec2::ZERO,
+                };
+                pacman.node_position + offset
+            }
+            GhostType::Inky => {
+                if let Some(blinky) = blinky {
+                    let ahead = pacman.node_position
+                        + match pacman.node_direction {
+                            PacManDirection::Up => Vec2::new(0.0, TILE_SIZE * 2.0),
+                            PacManDirection::Down => Vec2::new(0.0, -TILE_SIZE * 2.0),
+                            PacManDirection::Left => Vec2::new(-TILE_SIZE * 2.0, 0.0),
+                            PacManDirection::Right => Vec2::new(TILE_SIZE * 2.0, 0.0),
+                            _ => Vec2::ZERO,
+                        };
+                    ahead + (ahead - blinky)
+                } else {
+                    pacman.node_position
+                }
+                // pacman.node_position
+            }
+            GhostType::Clyde => {
+                let distance = pacman.node_position.distance(self.node_position);
+                if distance > TILE_SIZE * 8.0 {
+                    pacman.node_position
+                } else {
+                    self.scatter_target
+                }
+            }
+        }
+    }
+
     pub fn get_ghost_target_node_as_grid_coords(
         &mut self,
         pacman_query: &Query<&Pacman>,
         node_query: &Query<&MapNode>,
         nodes: &NodeGroup,
+        blinky_ref: Option<Vec2>,
     ) -> Option<(usize, usize)> {
         // Change Target Based on Ghost Mode
         match self.mode {
@@ -560,23 +625,12 @@ impl Ghost {
             }
             GhostMode::Chase => {
                 if let Ok(pacman) = pacman_query.single() {
-                    // [TODO] Set different ghost behavior
-                    if let Some(target_node_entity) = pacman.target_node {
-                        // Look up the grid position of Pac-Man's target node
-                        nodes.node_list.iter().find_map(|(&grid_pos, &entity)| {
-                            if entity == target_node_entity {
-                                Some(grid_pos)
-                            } else {
-                                None
-                            }
-                        })
-                    } else {
-                        // println!("Pacman has no target (standing still). Pursuing pacmans node: {:?},{:?}",pacman.node_position.x,pacman.node_position.y);
-                        let grid_x = ((pacman.node_position.x - X_OFFSET) / TILE_SIZE) as usize;
-                        let grid_y = ((pacman.node_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
-                        // println!("Converted: {:?},{:?}", grid_x, grid_y);
-                        Some((grid_x, grid_y)) // Pac-Man has no target node
-                    }
+                    let target_tile = self.get_chase_tile(pacman, blinky_ref);
+                    let grid_x = ((target_tile.x - X_OFFSET) / TILE_SIZE) as usize;
+                    let grid_y = ((target_tile.y - Y_OFFSET) / -TILE_SIZE) as usize;
+                    let desired = (grid_x, grid_y);
+                    let clamped = find_nearest_valid_node(desired, &nodes.node_list);
+                    Some(clamped)
                 } else {
                     None // Pac-Man is not found in the query
                 }
@@ -613,15 +667,15 @@ impl Ghost {
                 // println!("Converted: {:?},{:?}", grid_x, grid_y);
                 Some((grid_x, grid_y))
             }
-            GhostMode::Ambush => {
-                // Move towards spawn target
-                let spawn_node_position = self.spawn_node_position;
-                // println!("Ghost in Ambush Mode: Moving Towards Spawn");
-                let grid_x = ((spawn_node_position.x - X_OFFSET) / TILE_SIZE) as usize;
-                let grid_y = ((spawn_node_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
-                // println!("Converted: {:?},{:?}", grid_x, grid_y);
-                Some((grid_x, grid_y))
-            }
+            // GhostMode::Ambush => {
+            //     // Move towards spawn target
+            //     let spawn_node_position = self.spawn_node_position;
+            //     // println!("Ghost in Ambush Mode: Moving Towards Spawn");
+            //     let grid_x = ((spawn_node_position.x - X_OFFSET) / TILE_SIZE) as usize;
+            //     let grid_y = ((spawn_node_position.y - Y_OFFSET) / -TILE_SIZE) as usize;
+            //     // println!("Converted: {:?},{:?}", grid_x, grid_y);
+            //     Some((grid_x, grid_y))
+            // }
         }
     }
 }
@@ -841,6 +895,7 @@ impl GhostGroup {
                 scatter_target_position,
                 name,
                 color,
+                GhostType::Blinky,
             );
 
             // Add that ghost to the list
@@ -863,11 +918,12 @@ impl GhostGroup {
                 spawn_node_position,
                 spawn_node_position,
                 node_entity,
-                GhostMode::Ambush,
-                5.0,
+                GhostMode::Scatter,
+                7.0,
                 scatter_target_position,
                 name,
                 color,
+                GhostType::Pinky,
             );
 
             // Add that ghost to the list
@@ -890,11 +946,12 @@ impl GhostGroup {
                 spawn_node_position,
                 spawn_node_position,
                 node_entity,
-                GhostMode::Ambush,
-                10.0,
+                GhostMode::Scatter,
+                7.0,
                 scatter_target_position,
                 name,
                 color,
+                GhostType::Inky,
             );
 
             // Add that ghost to the list
@@ -917,11 +974,12 @@ impl GhostGroup {
                 spawn_node_position,
                 spawn_node_position,
                 node_entity,
-                GhostMode::Ambush,
-                15.0,
+                GhostMode::Scatter,
+                7.0,
                 scatter_target_position,
                 name,
                 color,
+                GhostType::Clyde,
             );
 
             // Add that ghost to the list
@@ -960,6 +1018,9 @@ pub struct AnimationLibrary {
     pub atlas_layouts: HashMap<(String, AnimationClip), Handle<TextureAtlasLayout>>,
     pub images: HashMap<(String, AnimationClip), Handle<Image>>,
 }
+
+#[derive(Resource, Default)]
+pub struct BlinkyPosition(pub Vec2);
 
 /// Systems ////
 
@@ -1180,7 +1241,7 @@ pub fn pacman_input_system(
             } else if pacman.node_direction.opposite() == direction {
                 pacman.set_direction_and_target(direction, &node_query, true);
 
-                println!("Reverse Input Detected{:?}", pacman.node_direction);
+                // println!("Reverse Input Detected{:?}", pacman.node_direction);
                 trigger_writer.write(TriggerAnimationEvent {
                     entity,
                     clip,
@@ -1190,12 +1251,13 @@ pub fn pacman_input_system(
                     revert_to: Some(AnimationClip::Idle),
                 });
             } else {
-                // Otherwise, queue the new direction to apply at the next node
-                pacman.queued_direction = Some(direction);
+                if pacman.node_direction.opposite() != direction {
+                    // Queue only if direction actually changed
+                    if Some(direction) != pacman.queued_direction {
+                        pacman.queued_direction = Some(direction);
+                    }
+                }
             }
-        } else {
-            let old_direction = pacman.node_direction;
-            pacman.set_direction_and_target(old_direction, &node_query, false);
         }
     }
 }
@@ -1233,7 +1295,6 @@ pub fn pacman_node_based_movement_system(
                     transform.translation =
                         Vec3::new(node.position.x, node.position.y, transform.translation.z);
                     pacman.current_node = target_node;
-                    // println!("Current Node Neighbors {:?}", node.neighbors);
                     pacman.node_position = node.position;
 
                     // Check if the node is a portal
@@ -1305,7 +1366,17 @@ pub fn pacman_node_based_movement_system(
 
                             pacman.set_direction_and_target(queued_direction, &node_query, false);
                             pacman.queued_direction = None;
+                            continue;
                         }
+                    }
+
+                    let current_direction = pacman.node_direction;
+
+                    if pacman.valid_direction(current_direction, &node_query) {
+                        pacman.set_direction_and_target(current_direction, &node_query, false);
+                    } else {
+                        pacman.node_direction = PacManDirection::Stop;
+                        pacman.target_node = None;
                     }
                 }
             }
@@ -1377,6 +1448,7 @@ pub fn pellet_collision_system(
     mut score: ResMut<Score>,
     mut ghost_query: Query<(Entity, &mut Ghost)>,
     mut trigger_writer: EventWriter<TriggerAnimationEvent>,
+    release_timers: Res<GhostReleaseTimers>,
 ) {
     if let Ok(pacman_transform) = pacman_query.single() {
         for (pellet_entity, pellet_transform, pellet) in pellet_query.iter_mut() {
@@ -1390,11 +1462,17 @@ pub fn pellet_collision_system(
 
                 // Update score based on pellet type
                 score.0 += pellet.base_points;
-                println!("Pellet collected! New score: {}", score.0);
+                // println!("Pellet collected! New score: {}", score.0);
 
                 // Start Freight Mode if the pellet was a power pellet
                 if pellet.is_power {
                     for (entity, mut ghost) in ghost_query.iter_mut() {
+                        if let Some(timer) = release_timers.timers.get(&ghost.ghost_type) {
+                            if !timer.finished() {
+                                continue; // Ghost is still inside starting pen
+                            }
+                        }
+
                         ghost.set_freight_mode();
 
                         let clip = match ghost.node_direction {
@@ -1601,8 +1679,40 @@ pub fn ghost_movement_system(
     pacman_query: Query<&Pacman>,
     nodes: Res<NodeGroup>,
     mut trigger_writer: EventWriter<TriggerAnimationEvent>,
+    blinky_pos: ResMut<BlinkyPosition>,
+    mut release_timers: ResMut<GhostReleaseTimers>,
 ) {
+
     for (entity, mut ghost, mut transform) in query.iter_mut() {
+        
+        if let Some(timer) = release_timers.timers.get_mut(&ghost.ghost_type) {
+            timer.tick(time.delta());
+            // println!("Ghost Timer Tick {:?}", timer);
+
+            if !timer.finished() {
+                ghost.node_direction = PacManDirection::Stop;
+                ghost.target_node = None;
+                transform.translation = Vec3::new(
+                    ghost.spawn_node_position.x,
+                    ghost.spawn_node_position.y,
+                    transform.translation.z,
+                );
+                continue;
+            } else if timer.just_finished() && ghost.mode == GhostMode::Freight {
+                println!("Resetting {:?} to global mode after delayed release", ghost.name);
+                ghost.toggle_mode();
+            } else if timer.just_finished() {
+                // println!("Timer finished for {:?}",  ghost.name);
+                ghost.toggle_mode(); // [TODO] Not sure if I should keep this
+                let valid_directions = ghost.valid_directions(&node_query);
+                if let Some(new_direction) = ghost.choose_random_direction(&valid_directions) {
+                // Update current node to indicate ghost arrived
+                // Update the last direction and target node for the ghost
+                ghost.set_direction_and_target(new_direction, &node_query, false);
+            }
+            }
+        }
+        
         // println!("Target at beginning of loop {:?}",ghost.target_node);
 
         // We know that we start with an initial direction and target
@@ -1661,23 +1771,53 @@ pub fn ghost_movement_system(
                     }
 
                     // Arrived, find next direction
-                    // Check for PacMan's Target
+                    let blinky_ref = Some(blinky_pos.0); 
                     if let Some(target_position) = ghost.get_ghost_target_node_as_grid_coords(
                         &pacman_query,
                         &node_query,
                         &nodes,
+                        blinky_ref,
                     ) {
                         // println!("Current Target after running function: {:?}", target_position);
                         // println!("ghost path: {:?}", ghost.path);
                         // println!("ghost path target: {:?}, new target position: {:?}", ghost.path_target, target_position);
-
+                        // If target_position is same as current, pick a valid neighbor instead
+                        let current_grid = (
+                            ((ghost.node_position.x - X_OFFSET) / TILE_SIZE) as usize,
+                            ((ghost.node_position.y - Y_OFFSET) / -TILE_SIZE) as usize,
+                        );
                         // Recalculate path if needed
-                        if ghost.path.is_empty() || ghost.path_target != Some(target_position) {
+                        if ghost.path.is_empty() || ghost.path_target != Some(target_position) || current_grid == target_position {
                             // println!("Finished Current Path. Recalculating path...");
+
+                            // // If target_position is same as current, pick a valid neighbor instead
+                            // let current_grid = (
+                            //     ((ghost.node_position.x - X_OFFSET) / TILE_SIZE) as usize,
+                            //     ((ghost.node_position.y - Y_OFFSET) / -TILE_SIZE) as usize,
+                            // );
+
+                            let final_target = if current_grid == target_position {
+                                let valid_dirs = ghost.valid_directions(&node_query);
+                                if let Some(random_dir) = ghost.choose_random_direction(&valid_dirs) {
+                                    let neighbor_entity = ghost.get_new_target(random_dir, &node_query);
+                                    if let Ok(neighbor_node) = node_query.get(neighbor_entity) {
+                                        (
+                                            ((neighbor_node.position.x - X_OFFSET) / TILE_SIZE) as usize,
+                                            ((neighbor_node.position.y - Y_OFFSET) / -TILE_SIZE) as usize,
+                                        )
+                                    } else {
+                                        target_position
+                                    }
+                                } else {
+                                    target_position
+                                }
+                            } else {
+                                target_position
+                            };
 
                             // Run a new A* Search []
                             let node_positions = get_node_positions(&node_query, &nodes);
-                            update_ghost_path(&mut ghost, target_position, &node_positions);
+                            update_ghost_path(&mut ghost, final_target, &node_positions);
                             // println!("New Path: {:?}", ghost.path);
 
                             // Find the direction of the first node in path  []
@@ -1707,10 +1847,12 @@ pub fn ghost_movement_system(
                                 });
 
                                 ghost.set_direction_and_target(direction, &node_query, false);
+                                ghost.path.remove(0);
                             }
 
-                            if ghost.path.is_empty() {
+                            if ghost.path.is_empty() || ghost.path_target.is_none() {
                                 println!("No path found. Ghost will stop.");
+                                ghost.node_direction = PacManDirection::Stop;
                                 ghost.path_target = None;
                                 continue;
                             }
@@ -1823,11 +1965,51 @@ pub fn update_ghost_path(
         ((ghost.node_position.y - Y_OFFSET) / -TILE_SIZE) as usize,
     );
 
+    if start_position == target_position {
+        println!(
+            "Ghost {:?} already at target {:?}",
+            ghost.name, target_position
+        );
+
+        if ghost.mode == GhostMode::Spawn {
+            println!(
+                "Ghost {:?} reached Spawn Node – toggling back to {:?}",
+                ghost.name, ghost.global_mode
+            );
+            ghost.toggle_mode();
+        }
+
+        ghost.path.clear();
+        ghost.path_target = Some(target_position);
+        return;
+    }
+
+    let valid_target = if !nodes.contains_key(&target_position) || target_position == start_position {
+        println!("Invalid or Same Target {:?}, recalculating fallback", target_position);
+
+        // Pick a random valid neighbor
+        if let Some(neighbors) = nodes.get(&start_position) {
+            if let Some(&_neighbor) = neighbors.first() {
+                neighbors
+                    .iter()
+                    .copied()
+                    .find(|n| *n != start_position)
+                    .unwrap_or(start_position)
+            } else {
+                start_position // worst-case fallback
+            }
+        } else {
+            start_position
+        }
+    } else {
+        target_position
+    };
+
     // println!("Converted Start Position: {:?}", start_position);
 
     let (next_node, path) = astar_pathfinding(
         (start_position.0 as usize, start_position.1 as usize),
-        target_position,
+        valid_target,
         nodes,
     );
     // println!("A* Next Node: {:?}", next_node);
@@ -2286,12 +2468,14 @@ pub fn setup_death_state(
     mut commands: Commands,
     query: Query<Entity, Or<(With<Pacman>, With<Ghost>)>>,
     mut ghosts: ResMut<GhostGroup>,
+    mut ghost_timers: ResMut<GhostReleaseTimers>,
 ) {
     for entity in &query {
         commands.entity(entity).despawn();
     }
 
     ghosts.ghost_list.clear();
+    ghost_timers.timers.clear();
     commands.insert_resource(TransitionTimer(Timer::from_seconds(3.0, TimerMode::Once)));
 }
 
@@ -2327,6 +2511,7 @@ pub fn setup_game_over(
     mut score: ResMut<Score>,
     mut ghosts: ResMut<GhostGroup>,
     mut level: ResMut<GameLevel>,
+    mut ghost_timers: ResMut<GhostReleaseTimers>,
 ) {
     for entity in &query {
         commands.entity(entity).despawn();
@@ -2336,6 +2521,7 @@ pub fn setup_game_over(
     score.0 = 0;
     ghosts.ghost_list.clear();
     level.0 = 1;
+    ghost_timers.timers.clear();
 }
 
 // This system animates sprites based on their SpriteAnimation component
@@ -2412,7 +2598,7 @@ pub fn trigger_animation_event_system(
         if let Ok((entity, mut anim, mut sprite)) = query.get_mut(event.entity) {
             let name = if let Ok(ghost) = ghost_query.get(entity) {
                 match ghost.mode {
-                    GhostMode::Ambush | GhostMode::Scatter | GhostMode::Chase=> ghost.name.clone(),
+                    GhostMode::Scatter | GhostMode::Chase=> ghost.name.clone(),
                     GhostMode::Spawn => "spawn".to_string(),
                     GhostMode::Freight => "freight".to_string(),
                     // _ => ghost.name.clone()
@@ -2448,6 +2634,27 @@ pub fn trigger_animation_event_system(
             println!("No animation found for entity: {:?}", event.entity);
         }
     }
+}
+
+pub fn update_blinky_position_system(
+    query: Query<&Ghost, With<Ghost>>,
+    mut blinky_pos: ResMut<BlinkyPosition>,
+) {
+    if let Some(blinky) = query.iter().find(|g| g.ghost_type == GhostType::Blinky) {
+        blinky_pos.0 = blinky.node_position;
+        // println!("BlinkyPos: {:?}", blinky.node_position);
+    }
+}
+
+pub fn setup_ghost_release_timers(mut commands: Commands) {
+    let mut timers = HashMap::new();
+
+    timers.insert(GhostType::Blinky, Timer::from_seconds(0.0, TimerMode::Once));  // Starts immediately
+    timers.insert(GhostType::Pinky, Timer::from_seconds(3.0, TimerMode::Once));   // Leaves after 3s
+    timers.insert(GhostType::Inky, Timer::from_seconds(7.0, TimerMode::Once));    // Leaves after 7s
+    timers.insert(GhostType::Clyde, Timer::from_seconds(12.0, TimerMode::Once));  // Leaves after 12s
+
+    commands.insert_resource(GhostReleaseTimers { timers });
 }
 
 //// Utilities - Enums, Structs, etc. ////
@@ -2501,7 +2708,7 @@ pub enum GhostMode {
     Chase,
     Freight,
     Spawn,
-    Ambush,
+    // Ambush,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -2519,6 +2726,24 @@ pub struct TriggerAnimationEvent {
     pub frames: usize,
     pub frame_duration: f32,
     pub revert_to: Option<AnimationClip>,
+}
+
+pub fn find_nearest_valid_node(
+    desired: (usize, usize),
+    node_list: &HashMap<(usize, usize), Entity>
+) -> (usize, usize) {
+    if node_list.contains_key(&desired) {
+        return desired;
+    }
+
+    node_list
+        .keys()
+        .min_by_key(|&&(x, y)| {
+            ((x as isize - desired.0 as isize).abs()
+                + (y as isize - desired.1 as isize).abs()) as i32
+        })
+        .copied()
+        .unwrap_or(desired) // fallback to desired to avoid weird default
 }
 
 //// Application ////
@@ -2545,6 +2770,7 @@ pub fn main() {
         .insert_resource(FruitSpawnLocation(Vec2::new(-184.0, 16.0)))
         .insert_resource(GameLevel(1))
         .insert_resource(PacManLives(1))
+        .insert_resource(BlinkyPosition::default())
         .init_resource::<AnimationLibrary>() // Initialize the AnimationLibrary resource
         .add_event::<TriggerAnimationEvent>() // Add the TriggerAnimationEvent
         // States
@@ -2564,6 +2790,7 @@ pub fn main() {
                 render_pellets,
                 Pacman::spawn_pacman,
                 // Spawn Ghosts
+                setup_ghost_release_timers,
                 establish_ghost_group,
                 render_ghosts,
                 Ghost::initialize_ghost_movement,
@@ -2598,6 +2825,7 @@ pub fn main() {
             (
                 Pacman::spawn_pacman,
                 // Spawn Ghosts
+                setup_ghost_release_timers,
                 establish_ghost_group,
                 render_ghosts,
                 Ghost::initialize_ghost_movement,
@@ -2623,7 +2851,8 @@ pub fn main() {
                 pellet_collision_system,
                 power_pellet_flash_system,
                 ghost_mode_transition_system,
-                ghost_movement_system,
+                update_blinky_position_system,
+                ghost_movement_system.after(update_blinky_position_system),
                 ghost_collision_system,
                 fruit_spawn_system,
                 fruit_despawn_system,
