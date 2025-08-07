@@ -52,10 +52,11 @@ impl Pacman {
         node_position: Vec2,
         current_node: Entity,
         queued_direction: Option<PacManDirection>,
+        speed: f32,
     ) -> Self {
         Pacman {
             node_position,
-            speed: 100.0,
+            speed: speed,
             current_node,
             node_direction: PacManDirection::Stop,
             target_node: None,
@@ -70,6 +71,7 @@ impl Pacman {
         asset_server: Res<AssetServer>,
         mut atlas_layouts: ResMut<Assets<TextureAtlasLayout>>,
         mut animation_library: ResMut<AnimationLibrary>,
+        game_level: Res<GameLevel>,
     ) {
         let spawn_node_position = Vec2::new(-200.0, 112.0);
         let sprite_path = format!("sprites/pacman_front_idle_anim.png");
@@ -98,7 +100,7 @@ impl Pacman {
             let spawn_node_position = node.position;
             // println!("Pacman spawned on node: {:?}", spawn_node_position);
             commands.spawn((
-                Pacman::new(spawn_node_position, node_entity, None),
+                Pacman::new(spawn_node_position, node_entity, None, 100.0 * (1.0 + ((game_level.0 as f32 - 1 as f32) / 100.0 as f32))),
                 Sprite {
                     image: texture.clone(),
                     custom_size: Some(Vec2::splat(TILE_SIZE)),
@@ -147,6 +149,24 @@ impl Pacman {
                     .atlas_layouts
                     .insert((label.clone(), clip), texture_atlas_layout);
             }
+
+            // Death Anim
+            let path = format!("sprites/pacman_death.png");
+            let texture: Handle<Image> = asset_server.load(path);
+            animation_library
+                .images
+                .insert(("pacman_death".to_string(), AnimationClip::Idle), texture.clone());
+
+            let texture_atlas_layout = atlas_layouts.add(TextureAtlasLayout::from_grid(
+                UVec2 { x: (16), y: (16) },
+                8,
+                1,
+                None,
+                None,
+            ));
+            animation_library
+                .atlas_layouts
+                .insert(("pacman_death".to_string(), AnimationClip::Idle), texture_atlas_layout);
         } else {
             // println!("Couldn't find spawn node for pacman");
         }
@@ -356,11 +376,12 @@ impl Ghost {
         name: String,
         color: Color,
         ghost_type: GhostType,
+        speed: f32,
     ) -> Self {
         Ghost {
             spawn_node_position,
             node_position,
-            speed: 80.0 * (TILE_SIZE / 16.0), //100
+            speed: speed,
             node_direction: PacManDirection::Stop,
             current_node,
             target_node: None,
@@ -415,14 +436,14 @@ impl Ghost {
     pub fn set_freight_mode(&mut self) {
         if self.mode != GhostMode::Spawn  {
             self.mode_timer = Timer::from_seconds(7.0, TimerMode::Repeating);
-            self.global_mode = self.mode;
+            self.global_mode = if self.mode != GhostMode::Freight { self.mode } else {GhostMode::Chase};
             self.mode = GhostMode::Freight;
             self.speed = 50.0; // Slow down during Freight
         }
     }
 
     pub fn set_spawn_mode(&mut self) {
-        self.mode_timer = Timer::from_seconds(99.0, TimerMode::Repeating);
+        self.mode_timer = Timer::from_seconds(30.0, TimerMode::Repeating);
         // self.global_mode = self.mode;
         self.mode = GhostMode::Spawn;
         self.speed = 150.0; // Speed up during Spawn
@@ -768,7 +789,7 @@ pub enum AnimationClip {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum MazeCell {
     Empty,
-    Node,
+    Node { has_pellet: bool },
     Path { has_pellet: bool },
     PowerPellet,
     GhostHomeGate,
@@ -784,8 +805,8 @@ pub struct Maze {
 
 impl Maze {
     // Create a new map resource by reading a file
-    pub fn new() -> io::Result<Self> {
-        Self::read_map("assets/mazes/maze1.txt")
+    pub fn new(path: &str) -> io::Result<Self> {
+        Self::read_map(path)
     }
 
     // Define how to read/load a map txt file
@@ -800,8 +821,8 @@ impl Maze {
             for (x, c) in line.split_whitespace().enumerate() {
                 let cell = match c {
                     "X" => MazeCell::Empty,
-                    "+" => MazeCell::Node,
-                    "n" => MazeCell::Node,
+                    "+" => MazeCell::Node { has_pellet: true },
+                    "n" => MazeCell::Node { has_pellet: false },
                     "|" => MazeCell::Path { has_pellet: false },
                     "-" => MazeCell::Path { has_pellet: false },
                     "." => MazeCell::Path { has_pellet: true },
@@ -838,7 +859,7 @@ impl NodeGroup {
 
         // Create nodes for each `MazeCell::Node` or `MazeCell::PowerPellet`
         for (&(x, y), &cell) in maze.grid.iter() {
-            if matches!(cell, MazeCell::Node | MazeCell::PowerPellet) {
+            if matches!(cell, MazeCell::Node {has_pellet: _} | MazeCell::PowerPellet) {
                 let x_position = x as f32 * TILE_SIZE + X_OFFSET;
                 let y_position = -(y as f32 * TILE_SIZE) + Y_OFFSET;
 
@@ -874,7 +895,7 @@ impl GhostGroup {
         }
     }
 
-    pub fn setup_ghosts(&mut self, mut commands: Commands, node_query: Query<(Entity, &MapNode)>) {
+    pub fn setup_ghosts(&mut self, mut commands: Commands, node_query: Query<(Entity, &MapNode)>, game_level: Res<GameLevel>) {
         // Blinky
         // Create new ghost
         let spawn_node_position = Vec2::new(-32.0, 0.0);
@@ -896,6 +917,7 @@ impl GhostGroup {
                 name,
                 color,
                 GhostType::Blinky,
+                80.0 + (2.0 * game_level.0 as f32)
             );
 
             // Add that ghost to the list
@@ -924,6 +946,7 @@ impl GhostGroup {
                 name,
                 color,
                 GhostType::Pinky,
+                80.0 + (2.0 * game_level.0 as f32)
             );
 
             // Add that ghost to the list
@@ -952,6 +975,7 @@ impl GhostGroup {
                 name,
                 color,
                 GhostType::Inky,
+                80.0 + (2.0 * game_level.0 as f32)
             );
 
             // Add that ghost to the list
@@ -980,6 +1004,7 @@ impl GhostGroup {
                 name,
                 color,
                 GhostType::Clyde,
+                80.0 + (2.0 * game_level.0 as f32)
             );
 
             // Add that ghost to the list
@@ -1030,8 +1055,8 @@ pub fn camera_setup(mut commands: Commands) {
 }
 
 // System to load the maze text file and store is as a hashmap of maze cells
-pub fn load_maze(mut commands: Commands) {
-    match Maze::new() {
+pub fn load_maze(mut commands: Commands, level: Res<GameLevel>) {
+    match Maze::new(&format!("assets/mazes/maze{}.txt", level.0.to_string())) {
         Ok(maze) => commands.insert_resource(maze),
         Err(e) => eprintln!("Failed to load maze: {}", e),
     }
@@ -1065,7 +1090,7 @@ pub fn find_next_node(
 
         // Check if the cell exists in the grid
         match maze.grid.get(&(ux, uy)) {
-            Some(MazeCell::Node)
+            Some(MazeCell::Node { has_pellet: _ })
             | Some(MazeCell::Path { has_pellet: _ })
             | Some(MazeCell::PowerPellet)
             | Some(MazeCell::GhostHomeNode)
@@ -1390,6 +1415,7 @@ pub fn render_pellets(mut commands: Commands, maze: Res<Maze>) {
     for (&(x, y), &cell) in maze.grid.iter() {
         if let Some(pellet) = match cell {
             MazeCell::Path { has_pellet: true } => Some(Pellet::new(false)),
+            MazeCell::Node { has_pellet: true } => Some(Pellet::new(false)),
             MazeCell::PowerPellet => Some(Pellet::new(true)),
             _ => None,
         } {
@@ -1449,6 +1475,8 @@ pub fn pellet_collision_system(
     mut ghost_query: Query<(Entity, &mut Ghost)>,
     mut trigger_writer: EventWriter<TriggerAnimationEvent>,
     release_timers: Res<GhostReleaseTimers>,
+    mut next_menu_state: ResMut<NextState<GameState>>,
+    game_level: Res<GameLevel>,
 ) {
     if let Ok(pacman_transform) = pacman_query.single() {
         for (pellet_entity, pellet_transform, pellet) in pellet_query.iter_mut() {
@@ -1456,12 +1484,12 @@ pub fn pellet_collision_system(
             let distance = pacman_transform
                 .translation
                 .distance(pellet_transform.translation);
-            if distance < pellet.collide_radius {
+            if distance < pellet.collide_radius {  
                 // Collision detected, remove pellet
                 commands.entity(pellet_entity).despawn();
 
                 // Update score based on pellet type
-                score.0 += pellet.base_points;
+                score.0 += pellet.base_points + ((game_level.0 as u32) * 5 as u32);
                 println!("Pellet collected! New score: {}", score.0);
 
                 // Start Freight Mode if the pellet was a power pellet
@@ -1494,6 +1522,11 @@ pub fn pellet_collision_system(
                     }
                 }
             }
+        }
+
+        if pellet_query.is_empty() {
+            println!("No more pellets left!");
+            next_menu_state.set(GameState::WonLevel);
         }
     }
 }
@@ -1632,8 +1665,9 @@ pub fn establish_ghost_group(
     commands: Commands,
     mut ghost_group: ResMut<GhostGroup>,
     node_query: Query<(Entity, &MapNode)>,
+    game_level: Res<GameLevel>,
 ) {
-    ghost_group.setup_ghosts(commands, node_query);
+    ghost_group.setup_ghosts(commands, node_query, game_level);
 }
 
 pub fn get_node_positions(
@@ -1703,7 +1737,7 @@ pub fn ghost_movement_system(
                 ghost.toggle_mode();
             } else if timer.just_finished() {
                 // println!("Timer finished for {:?}",  ghost.name);
-                ghost.toggle_mode(); // [TODO] Not sure if I should keep this
+                // ghost.toggle_mode(); // [TODO] Not sure if I should keep this
                 let valid_directions = ghost.valid_directions(&node_query);
                 if let Some(new_direction) = ghost.choose_random_direction(&valid_directions) {
                 // Update current node to indicate ghost arrived
@@ -2213,6 +2247,7 @@ pub fn ghost_collision_system(
                 } else {
                     // If the Ghost is not in Freight Mode - Pacman dies
                     println!("Ghost in active mode - pacman dies");
+
                     println!("Current Lives: {:?}", lives.0);
                     lives.0 -= 1;
                     println!("New Lives: {:?}", lives.0);
@@ -2238,6 +2273,7 @@ pub enum GameState {
     Pause,
     Death,
     GameOver,
+    WonLevel,
 }
 
 pub fn setup_pause_menu_instructions(
@@ -2272,6 +2308,7 @@ pub fn setup_pause_menu_instructions(
         GameState::NewGame => "Press Space to Start a New Game",
         GameState::Pause => "Press Space to Resume Game",
         GameState::GameOver => "Game Over. Press Space to Restart",
+        GameState::WonLevel => "Level Complete. Press Space to Proceed",
         _ => "Issue Choosing Text",
     };
 
@@ -2334,6 +2371,10 @@ pub fn pause_input_system(
                 next_menu_state.set(GameState::NewGame);
                 println!("Returning to Start");
             }
+            GameState::WonLevel => {
+                next_menu_state.set(GameState::InGame);
+                println!("Going to next Level");
+            }
             _ => {
                 println!("No Valid Game State Found: {:?}", current_menu_state.get());
             }
@@ -2357,6 +2398,7 @@ pub fn fruit_spawn_system(
     level: Res<GameLevel>,
     mut atlas_layouts: ResMut<Assets<TextureAtlasLayout>>,
     mut animation_library: ResMut<AnimationLibrary>,
+    game_level: Res<GameLevel>,
 ) {
     timer.timer.tick(time.delta());
 
@@ -2402,7 +2444,7 @@ pub fn fruit_spawn_system(
                 color: TEAL,
                 fruit_radius: 16.0,
                 collide_radius: 8.0,
-                base_points: 100,
+                base_points: 100 * game_level.0 as u32,
                 is_eaten: false,
             },
             Transform::from_translation(Vec3::new(spawn_location.0.x, spawn_location.0.y, 1.5)),
@@ -2451,7 +2493,7 @@ pub fn fruit_collision_system(
                 commands.entity(fruit_entity).despawn();
 
                 // Update score based on fruit type
-                score.0 += fruit.base_points + (100 * (game_level.0 as u32 - 1));
+                score.0 += fruit.base_points;
                 println!("fruit collected! New score: {}", score.0);
             }
         }
@@ -2460,7 +2502,7 @@ pub fn fruit_collision_system(
 
 pub fn setup_death_state(
     mut commands: Commands,
-    query: Query<Entity, Or<(With<Pacman>, With<Ghost>)>>,
+    query: Query<Entity, With<Ghost>>,
     mut ghosts: ResMut<GhostGroup>,
     mut ghost_timers: ResMut<GhostReleaseTimers>,
 ) {
@@ -2471,6 +2513,15 @@ pub fn setup_death_state(
     ghosts.ghost_list.clear();
     ghost_timers.timers.clear();
     commands.insert_resource(TransitionTimer(Timer::from_seconds(3.0, TimerMode::Once)));
+}
+
+pub fn despawn_pacman(
+    mut commands: Commands,
+    query: Query<Entity, With<Pacman>>,
+) {
+    for entity in &query {
+        commands.entity(entity).despawn();
+    }
 }
 
 pub fn tick_death_timer(
@@ -2494,7 +2545,7 @@ pub fn setup_game_over(
     query: Query<
         Entity,
         Or<(
-            With<Pacman>,
+            With<Sprite>,
             With<Ghost>,
             With<MapNode>,
             With<Pellet>,
@@ -2506,6 +2557,7 @@ pub fn setup_game_over(
     mut ghosts: ResMut<GhostGroup>,
     mut level: ResMut<GameLevel>,
     mut ghost_timers: ResMut<GhostReleaseTimers>,
+    mut maze: ResMut<Maze>,
 ) {
     for entity in &query {
         commands.entity(entity).despawn();
@@ -2516,6 +2568,39 @@ pub fn setup_game_over(
     ghosts.ghost_list.clear();
     level.0 = 1;
     ghost_timers.timers.clear();
+    maze.grid.clear();
+}
+
+pub fn setup_new_level_state(
+    mut commands: Commands,
+    query: Query<
+        Entity,
+        Or<(
+            With<Sprite>,
+            With<Pacman>,
+            With<Ghost>,
+            With<MapNode>,
+            With<Pellet>,
+            With<Fruit>,
+        )>,
+    >,
+    mut node_group: ResMut<NodeGroup>,
+    mut ghosts: ResMut<GhostGroup>,
+    mut level: ResMut<GameLevel>,
+    mut ghost_timers: ResMut<GhostReleaseTimers>,
+    mut maze: ResMut<Maze>,
+) {
+    level.0 += 1;
+
+    for entity in &query {
+        commands.entity(entity).despawn();
+    }
+
+    node_group.node_list.clear();
+    ghosts.ghost_list.clear();
+    ghost_timers.timers.clear();
+    maze.grid.clear();
+
 }
 
 // This system animates sprites based on their SpriteAnimation component
@@ -2587,8 +2672,10 @@ pub fn trigger_animation_event_system(
     fruit_query: Query<&Fruit>,
     animation_library: Res<AnimationLibrary>,
     game_level: Res<GameLevel>,
+    game_state: Res<State<GameState>>,
 ) {
     for event in events.read() {
+        
         if let Ok((entity, mut anim, mut sprite)) = query.get_mut(event.entity) {
             let name = if let Ok(ghost) = ghost_query.get(entity) {
                 match ghost.mode {
@@ -2599,9 +2686,13 @@ pub fn trigger_animation_event_system(
                 }
             } else if let Ok(_fruit) = fruit_query.get(entity) {
                 format!("fruit_{}", game_level.0.to_string())
+            } else if *game_state.get() == GameState::Death {
+                "pacman_death".to_string()
             } else {
                 "pacman".to_string()
             };
+
+            if *game_state.get() == GameState::Death {println!("Trying to Trigger Death Anim");}
 
             let key = (name, event.clip.clone());
 
@@ -2627,6 +2718,24 @@ pub fn trigger_animation_event_system(
         } else {
             // println!("No animation found for entity: {:?}", event.entity);
         }
+    }
+}
+
+pub fn trigger_pacman_death_animation(
+    pacman_query: Query<Entity, With<Pacman>>,
+    mut trigger_writer: EventWriter<TriggerAnimationEvent>,
+) {
+    if let Ok(pacman_entity) = pacman_query.single() {
+        println!("Triggering Pac-Man death animation...");
+
+        trigger_writer.write(TriggerAnimationEvent {
+            entity: pacman_entity,
+            clip: AnimationClip::Idle,
+            looping: false,
+            frames: 8,
+            frame_duration: 0.1,
+            revert_to: None,
+        });
     }
 }
 
@@ -2740,6 +2849,52 @@ pub fn find_nearest_valid_node(
         .unwrap_or(desired) // fallback to desired to avoid weird default
 }
 
+// Maze Rendering
+#[derive(Resource)]
+pub struct MazeTextures {
+    pub wall_v: Handle<Image>,
+}
+
+pub fn load_maze_textures(
+    mut commands: Commands, 
+    asset_server: Res<AssetServer>
+) {
+    commands.insert_resource(MazeTextures {
+        wall_v: asset_server.load("mazes/wall_v_1.png"),
+    });
+}
+
+pub fn render_maze_system(
+    mut commands: Commands,
+    maze: Res<Maze>,
+    textures: Res<MazeTextures>,
+) {
+
+    for ((x, y), cell) in maze.grid.iter() {
+        let world_x = (*x as f32 * TILE_SIZE) + X_OFFSET;
+        let world_y = -(*y as f32 * TILE_SIZE) + Y_OFFSET;
+
+        // let grid_x = ((self.scatter_target.x - X_OFFSET) / TILE_SIZE) as usize;
+        // let grid_y = ((self.scatter_target.y - Y_OFFSET) / -TILE_SIZE) as usize;
+
+        let texture = match cell {
+            MazeCell::Empty => &textures.wall_v,
+            | MazeCell::GhostHomeNode
+            | MazeCell::GhostHomeBlock => &textures.wall_v,
+            _ => continue
+        };
+
+        commands.spawn((
+            Sprite {
+                image: texture.clone(),
+                custom_size: Some(Vec2::splat(TILE_SIZE)),
+                ..Default::default()
+            },
+            Transform::from_translation(Vec3::new(world_x, world_y, 0.0)),
+        ));
+    }
+}
+
 //// Application ////
 pub fn main() {
     App::new()
@@ -2779,6 +2934,8 @@ pub fn main() {
                 maze_to_nodes,
                 assign_neighbors,
                 identify_portal_nodes,
+                load_maze_textures,
+                render_maze_system,
                 render_nodes_as_quads,
                 // Spawn Sprites
                 render_pellets,
@@ -2812,11 +2969,14 @@ pub fn main() {
             (despawn_menus::<OnPauseScreen>, initialize_pacman_lives),
         )
         // Death
-        .add_systems(OnEnter(GameState::Death), setup_death_state)
+        .add_systems(OnEnter(GameState::Death), (trigger_pacman_death_animation, setup_death_state).chain())
+        .add_systems(Update, animate_sprite_system.run_if(in_state(GameState::Death)))
+        .add_systems(Update, trigger_animation_event_system.run_if(in_state(GameState::Death)))
         .add_systems(Update, tick_death_timer.run_if(in_state(GameState::Death)))
         .add_systems(
             OnExit(GameState::Death),
             (
+                despawn_pacman,
                 Pacman::spawn_pacman,
                 // Spawn Ghosts
                 setup_ghost_release_timers,
@@ -2825,6 +2985,29 @@ pub fn main() {
                 Ghost::initialize_ghost_movement,
             )
                 .chain(),
+        )
+        // New Level
+        .add_systems(OnEnter(GameState::WonLevel), (setup_new_level_state, setup_pause_menu_instructions).chain())
+        .add_systems(Update,(pause_input_system).run_if(in_state(GameState::WonLevel)))
+        .add_systems(
+            OnExit(GameState::WonLevel),
+            (
+                    despawn_menus::<OnPauseScreen>,
+                    despawn_pacman,
+                    load_maze,
+                    maze_to_nodes,
+                    assign_neighbors,
+                    identify_portal_nodes,
+                    // render_nodes_as_quads,
+                    render_pellets,
+                    //
+                    Pacman::spawn_pacman,
+                    // Spawn Ghosts
+                    setup_ghost_release_timers,
+                    establish_ghost_group,
+                    render_ghosts,
+                    Ghost::initialize_ghost_movement,
+            ).chain(),
         )
         // Game Over
         .add_systems(
@@ -2835,7 +3018,7 @@ pub fn main() {
             Update,
             (pause_input_system).run_if(in_state(GameState::GameOver)),
         )
-        .add_systems(OnExit(GameState::GameOver), setup_game_over)
+        .add_systems(OnExit(GameState::GameOver), (despawn_pacman, setup_game_over).chain())
         // Systems - Update
         .add_systems(
             Update,
